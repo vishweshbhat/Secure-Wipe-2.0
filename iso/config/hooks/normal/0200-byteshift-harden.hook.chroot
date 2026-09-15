@@ -1,0 +1,57 @@
+#!/bin/sh
+# Keep the live environment from touching attached media on its own.
+#
+# A sanitization bench must not mount, fsck, swap onto or otherwise write to a
+# drive before the operator chooses it as a target. Anything the OS mounts is
+# also refused by ByteShift's own guard, so an eager automounter would block
+# legitimate targets as well as risking evidence.
+set -e
+
+echo "I: disabling swap activation"
+# Never swap onto an attached disk; that would write to evidence.
+systemctl mask swap.target || true
+: > /etc/fstab
+echo "# Intentionally empty: the live image mounts nothing automatically." >> /etc/fstab
+
+echo "I: disabling automount and media-handling services"
+for unit in \
+    udisks2.service \
+    systemd-udevd-kernel.socket.disabled \
+    multipathd.service \
+    mdmonitor.service \
+    lvm2-monitor.service
+do
+    systemctl mask "${unit}" 2>/dev/null || true
+done
+
+echo "I: disabling assembly of foreign RAID and LVM volumes"
+# Auto-assembling an array from a target drive changes it before sanitization.
+if [ -d /etc/mdadm ]; then
+    printf 'AUTO -all\n' > /etc/mdadm/mdadm.conf
+fi
+if [ -f /etc/lvm/lvm.conf ]; then
+    sed -i 's/^\([[:space:]]*\)auto_activation_volume_list.*/\1auto_activation_volume_list = [ ]/' \
+        /etc/lvm/lvm.conf || true
+fi
+
+echo "I: blanking the message of the day"
+cat > /etc/motd <<'EOF'
+
+  ByteShift live environment - NIST SP 800-88 Rev. 1 media sanitization
+
+  Nothing is mounted automatically. Attached drives are untouched until you
+  select one as a target in the interface.
+
+  The graphical session runs on tty1. Switch consoles with Alt+F2.
+  Application log:  journalctl -u byteshift -f
+
+EOF
+
+echo "I: recording the image build environment"
+{
+    echo "built_on=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "debian_version=$(cat /etc/debian_version 2>/dev/null || echo unknown)"
+    echo "kernel=$(ls /boot/vmlinuz-* 2>/dev/null | head -n1 | sed 's|.*/vmlinuz-||')"
+    echo "hdparm=$(dpkg-query -W -f='${Version}' hdparm 2>/dev/null || echo absent)"
+    echo "nvme_cli=$(dpkg-query -W -f='${Version}' nvme-cli 2>/dev/null || echo absent)"
+} >> /opt/byteshift/BUILD_INFO

@@ -1,0 +1,9 @@
+# Attached media on a sanitization bench are targets or evidence, never volumes.
+# Mark every block device so that any media-handling daemon which does end up
+# present will ignore it rather than mounting it.
+SUBSYSTEM=="block", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="block", ENV{UDISKS_PRESENTATION_HIDE}="1"
+
+# Do not let the kernel assemble foreign RAID members found on target drives.
+SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="linux_raid_member", ENV{UDISKS_IGNORE}="1"

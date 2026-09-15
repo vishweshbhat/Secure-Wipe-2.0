@@ -1,122 +1,87 @@
+"""Low-level overwrite primitives.
+
+Every routine here writes the final pass with a tile the caller knows, so that
+Section 4.7.3 verification can compare the media against an expected value
+before the target is released or unlinked.
+"""
+
 import os
-import subprocess
 
-def wipe_disk_nist_compliant(disk_device):
-    """Erase disk as per NIST SP 800-88 clear method (multi-pattern overwrite)"""
-    patterns = [
-        "/dev/urandom",               # random data
-        "/dev/zero",                  # zero fill
-        "/dev/urandom"                # random data again
-    ]
-    for idx, pattern in enumerate(patterns):
-        subprocess.run(
-            ["sudo", "dd", f"if={pattern}", f"of={disk_device}", "bs=1M", "status=progress"],
-            check=True
-        )
-        print(f"NIST erase pass {idx+1} complete.")
-    print(f"Disk wipe NIST SP 800-88 compliant complete for {disk_device}.")
-    return True
-
-def secure_erase_ssd_nist(disk_device):
-    # Same as secure_erase_ssd but ensure you check SSD specs and use correct passwords on all drives
-    import subprocess
-    try:
-        # Setup user password for security erase
-        subprocess.run(
-            ["sudo", "hdparm", "--user-master", "u", "--security-set-pass", "ByteShift", disk_device],
-            check=True
-        )
-        # Issue security erase command
-        subprocess.run(
-            ["sudo", "hdparm", "--security-erase", "ByteShift", disk_device],
-            check=True
-        )
-        print(f"SSD Secure erase (NIST compliant) done for {disk_device}")
-        return True
-    except Exception as e:
-        print(f"Error during SSD secure erase: {e}")
-        return False
-    
-def wipe_file(file_path, passes=3):
-    # Same as your previous logic for multi-pass wipe
-    if not os.path.isfile(file_path):
-        print(f"File not found: {file_path}")
-        return False
-    file_size = os.path.getsize(file_path)
-    try:
-        with open(file_path, "r+b") as f:
-            for p in range(passes):
-                f.seek(0)
-                f.write(os.urandom(file_size))
-                f.flush()
-                os.fsync(f.fileno())
-        with open(file_path, "r+b") as f:
-            f.seek(0)
-            f.write(b"\x00" * file_size)
-            f.flush()
-            os.fsync(f.fileno())
-        os.remove(file_path)
-        print(f"File securely wiped and deleted: {file_path}")
-        return True
-    except Exception as e:
-        print(f"Error wiping file: {e}")
-        return False
-
-def wipe_partition(partition_path):
-    try:
-        print(f"[wipe_utils] Simulating wiping partition: {partition_path}")
-        for root, dirs, files in os.walk(partition_path, topdown=False):
-            for name in files:
-                os.remove(os.path.join(root, name))
-            for name in dirs:
-                os.rmdir(os.path.join(root, name))
-        return True
-    except Exception as e:
-        print(f"[wipe_utils] Partition wipe failed: {e}")
-        return False
+WRITE_CHUNK = 4 * 1024 * 1024
 
 
-def wipe_os(disk_device="/dev/sda"):
+def _chunk_buffer(tile):
+    """A write-sized buffer of the repeating tile, aligned to offset 0."""
+    repeats = max(1, WRITE_CHUNK // len(tile))
+    return tile * repeats
+
+
+def overwrite_stream(handle, length, tile, progress=None):
+    """Write the repeating tile across the first `length` bytes of a stream."""
+    buffer = _chunk_buffer(tile)
+    written = 0
+    handle.seek(0)
+    while written < length:
+        block = buffer[: min(len(buffer), length - written)]
+        handle.write(block)
+        written += len(block)
+        if progress:
+            progress(written / length if length else 1.0)
+    handle.flush()
+    os.fsync(handle.fileno())
+    return written
+
+
+def overwrite_file(path, plan, progress=None):
+    """Apply every pass of the plan to an existing file.
+
+    Returns the pass labels applied and the total bytes written.
     """
-    Perform a NIST SP 800-88 compliant full wipe (Clear) on the OS disk.
+    length = os.path.getsize(path)
+    applied = []
+    total = 0
 
-    WARNING: This destroys ALL data on the specified disk irreversibly.
-    Make sure this is run ONLY from a live boot environment outside the target disk OS.
-    """
-    try:
-        print(f"[wipe_os] Starting full disk wipe on {disk_device} ...")
+    with open(path, "r+b") as handle:
+        for index, (label, tile) in enumerate(plan.passes):
+            def pass_progress(fraction, index=index, label=label):
+                if progress:
+                    span = 1.0 / len(plan.passes)
+                    progress(index * span + fraction * span, label)
 
-        # NIST SP 800-88 Clear method with 3 passes: random, zeros, random.
-        passes = [
-            "/dev/urandom",
-            "/dev/zero",
-            "/dev/urandom"
-        ]
+            total += overwrite_stream(handle, length, tile, pass_progress)
+            applied.append(label)
 
-        for idx, pattern in enumerate(passes):
-            print(f"[wipe_os] Starting pass {idx+1} with pattern {pattern} ...")
-            # Use dd to overwrite disk
-            subprocess.run(
-                [
-                    "dd",
-                    f"if={pattern}",
-                    f"of={disk_device}",
-                    "bs=1M",
-                    "status=progress",
-                    "conv=fsync"
-                ],
-                check=True
-            )
-            print(f"[wipe_os] Pass {idx+1} complete.")
+    return applied, total, length
 
-        print(f"[wipe_os] Full disk wipe complete for {disk_device}.")
-        return True
 
-    except subprocess.CalledProcessError as e:
-        print(f"[wipe_os] Error during disk wipe: {e}")
-        return False
+def overwrite_device(path, plan, length=None, progress=None):
+    """Apply every pass of the plan across a raw block device."""
+    applied = []
+    total = 0
 
-    except Exception as e:
-        print(f"[wipe_os] Unexpected error: {e}")
-        return False
+    with open(path, "r+b", buffering=0) as handle:
+        if length is None:
+            handle.seek(0, os.SEEK_END)
+            length = handle.tell()
 
+        for index, (label, tile) in enumerate(plan.passes):
+            def pass_progress(fraction, index=index, label=label):
+                if progress:
+                    span = 1.0 / len(plan.passes)
+                    progress(index * span + fraction * span, label)
+
+            total += overwrite_stream(handle, length, tile, pass_progress)
+            applied.append(label)
+
+    return applied, total, length
+
+
+def hash_file(path, algorithm="sha256", chunk=1024 * 1024):
+    """Digest of a file's contents, recorded before sanitization."""
+    import hashlib
+
+    digest = hashlib.new(algorithm)
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()

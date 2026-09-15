@@ -1,24 +1,35 @@
-from PySide6.QtWidgets import QToolBar, QPushButton
 from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QPushButton, QWidget
 
-class NavigationBar(QToolBar):
+
+class NavigationBar(QWidget):
     home_clicked = Signal()
     verify_clicked = Signal()
     settings_clicked = Signal()
 
     def __init__(self):
         super().__init__()
-        self.setMovable(False)
-        self.setFloatable(False)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 0, 6, 0)
+        layout.setSpacing(0)
 
-        self.home_btn = QPushButton("Home")
-        self.verify_btn = QPushButton("Verify")
-        self.settings_btn = QPushButton("Settings")
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
 
-        self.addWidget(self.home_btn)
-        self.addWidget(self.verify_btn)
-        self.addWidget(self.settings_btn)
+        for label, signal in (
+            ("Sanitize", self.home_clicked),
+            ("Verify", self.verify_clicked),
+            ("Settings", self.settings_clicked),
+        ):
+            button = QPushButton(label)
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.clicked.connect(signal)
+            self.group.addButton(button)
+            layout.addWidget(button)
 
-        self.home_btn.clicked.connect(self.home_clicked)
-        self.verify_btn.clicked.connect(self.verify_clicked)
-        self.settings_btn.clicked.connect(self.settings_clicked)
+        layout.addStretch()
+        self.group.buttons()[0].setChecked(True)
+
+    def select(self, index):
+        self.group.buttons()[index].setChecked(True)

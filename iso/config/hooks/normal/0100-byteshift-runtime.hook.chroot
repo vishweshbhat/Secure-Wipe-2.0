@@ -1,0 +1,44 @@
+#!/bin/sh
+# Build the Python environment ByteShift runs from, inside the live image.
+set -e
+
+APP=/opt/byteshift
+VENV="${APP}/.venv"
+
+echo "I: creating ByteShift virtualenv"
+python3 -m venv "${VENV}"
+
+"${VENV}/bin/pip" install --no-cache-dir --upgrade pip setuptools wheel
+
+# PySide6-Essentials carries QtCore/QtGui/QtWidgets without the Addons bundle,
+# which halves the image size and is all this application imports.
+echo "I: installing Python dependencies"
+"${VENV}/bin/pip" install --no-cache-dir \
+    "PySide6-Essentials>=6.5.0" \
+    "cryptography>=40.0.0" \
+    "reportlab>=3.6.12" \
+    "pytz>=2023.3"
+
+# Record exact versions so a certificate can be traced to a known dependency set.
+"${VENV}/bin/pip" freeze > "${APP}/BUILD_INFO.packages"
+
+echo "I: verifying the application imports"
+cd "${APP}"
+"${VENV}/bin/python" -c "
+import sys
+sys.path.insert(0, '.')
+from src import nist, verify, device, wipe_utils, wipe_engine, keys, reports, drive_commands
+print('    ByteShift', nist.TOOL_VERSION, 'imports cleanly')
+print('    methods:', len(nist.METHODS))
+"
+
+# Certificates and signing keys live here; the persistence partition binds over
+# these paths when one is present.
+mkdir -p "${APP}/keys" "${APP}/reports"
+chmod 700 "${APP}/keys"
+
+chmod +x /usr/local/bin/byteshift-session /usr/local/bin/byteshift-x
+
+echo "I: enabling the ByteShift session"
+systemctl enable byteshift.service
+systemctl set-default multi-user.target

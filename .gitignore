@@ -31,5 +31,19 @@ Thumbs.db
 # Logs
 *.log
 
-# Keys and sensitive info (add your keys folder)
+# Reference copy of the standard; fetch from https://doi.org/10.6028/NIST.SP.800-88r1
+NIST.SP.800-88r1.pdf
+
+# Live ISO build artifacts. BUILD_INFO is generated into the image by
+# iso/build.sh and identifies that build on every certificate it issues.
+iso/build/
+iso/out/
+BUILD_INFO
+BUILD_INFO.packages
+
+# Signing keys - the private key must never leave the lab machine
 keys/
+
+# Issued certificates and the sanitization register: these name real media,
+# case sources and operators, so they stay local to the lab.
+reports/

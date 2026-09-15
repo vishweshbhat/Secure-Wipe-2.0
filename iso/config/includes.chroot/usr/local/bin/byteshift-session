@@ -1,0 +1,4 @@
+#!/bin/sh
+# Start the X server on tty1 and run ByteShift inside it.
+set -e
+exec /usr/bin/xinit /usr/local/bin/byteshift-x -- :0 vt1 -nolisten tcp -keeptty

@@ -1,0 +1,26 @@
+#!/bin/sh
+# X session for ByteShift. Runs a bare window manager and the application.
+set -e
+
+APP=/opt/byteshift
+
+# A sanitization can run for hours; never blank the screen or suspend mid-wipe.
+xset s off
+xset -dpms
+xset s noblank
+
+openbox &
+
+# live-boot normally binds these itself from persistence.conf. This is a
+# fallback for images where that did not happen; the mountpoint name contains
+# the partition, so it has to be globbed.
+for path in keys reports; do
+    mountpoint -q "${APP}/${path}" && continue
+    for candidate in /run/live/persistence/*/byteshift/"${path}"; do
+        [ -d "${candidate}" ] || continue
+        mount --bind "${candidate}" "${APP}/${path}" 2>/dev/null && break
+    done
+done
+
+cd "${APP}"
+exec "${APP}/.venv/bin/python" ui/main.py

@@ -1,0 +1,26 @@
+[Unit]
+Description=ByteShift media sanitization session
+Documentation=file:/opt/byteshift/README.md
+After=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/byteshift-session
+Restart=on-failure
+RestartSec=3
+# Raw device access and every drive command require root.
+User=root
+Group=root
+WorkingDirectory=/opt/byteshift
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+[Install]
+WantedBy=multi-user.target

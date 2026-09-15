@@ -1,0 +1,128 @@
+# Changelog
+
+Notable changes to ByteShift. Dates are UTC.
+
+---
+
+## 2.0 — 2026-09-15
+
+Rebuilt around NIST SP 800-88 Rev. 1 after reading the standard end to end.
+
+### The reason for the rebuild
+
+The tool claimed NIST compliance but **never verified a wipe**. It hashed files
+*before* overwriting them and never read the media back. Appendix A requires
+verification for every Clear and Purge except degaussing, so nothing it produced
+was a compliant sanitization record.
+
+### Added
+
+**Verification** ([`src/verify.py`](src/verify.py)) — §4.7.3 implemented in full:
+
+- Full read-back, byte-for-byte, with mismatch offsets recorded
+- Representative sampling: 1000 subsections, two non-overlapping pseudorandom
+  samples each, ≥5 % per sample, ≥10 % total coverage, first and last LBA always
+  included. Measured at 2002 locations and 10.00 % coverage on a 4 GiB target
+- Before/after sample comparison for drive commands, whose post-erase contents
+  are not a known value
+- Standalone re-verification in the Verify tab
+
+**Drive-level Purge** ([`src/drive_commands.py`](src/drive_commands.py), Linux):
+
+- ATA SECURITY ERASE UNIT (enhanced)
+- ATA SANITIZE block erase and crypto scramble, with status polling
+- NVMe Sanitize block erase and cryptographic erase — SANICAP-gated, progress
+  polled from the sanitize log page
+- NVMe Format NVM as a fallback
+- ATA freeze-lock detection with guided suspend-to-RAM unfreeze
+- HPA and DCO detection and reset to native capacity
+
+**Safety** ([`src/device.py`](src/device.py)):
+
+- Device enumeration with media typing, serial, bus and capacity
+- Refusal of the system disk, the disk holding ByteShift itself, live boot
+  media, disks with mounted filesystems, and any device whose state cannot be
+  determined
+- Type-to-confirm (`ERASE`) before live runs
+- Pre-flight checks that block on hidden areas rather than certify a partial wipe
+
+**Certificates** ([`src/reports.py`](src/reports.py)):
+
+- Full §4.8 field set, up from three fields
+- RSA-PSS/SHA-256 signature over a canonical serialization, with the signing key
+  fingerprint in the envelope
+- Two-page PDF with banner-coded status and printed signature lines
+- `verify_certificate()` for offline verification
+- Pre-flight findings and NIST caveats recorded on every certificate
+
+**Key management** ([`src/keys.py`](src/keys.py),
+[`tools/generate_keys.py`](tools/generate_keys.py)):
+
+- RSA-4096 by default, optional passphrase encryption
+- Refuses to overwrite an existing key, which would invalidate every certificate
+  already issued
+
+**Live ISO** ([`iso/`](iso/)) — Debian live-build image that boots as root and
+mounts nothing. Empty fstab, swap masked, no desktop environment, no udisks2,
+mdadm and LVM auto-activation disabled. `BUILD_INFO` ties each certificate to the
+image build and git commit that issued it.
+
+**Documentation** ([`docs/`](docs/)) — clause-by-clause NIST mapping, verification
+maths, certificate specification, media-type guidance, safety reference,
+validation protocol, troubleshooting and architecture.
+
+### Changed
+
+- **Dropped the DoD/Gutmann framing.** Tables A-5 and A-8 define Clear as "at
+  least a single write pass with a fixed data value". The optional three-pass
+  form now writes `P`, `~P`, `P` so the media ends on a *known* value that
+  verification can check for — as Table A-5 Notes describes.
+- **Files are no longer unlinked before verification.** A failed verification
+  leaves the file in place.
+- **Dry runs now run the full safety guard** and read-only pre-flight. A
+  simulation that reported success on a target the live run would refuse was
+  worse than no simulation.
+- Reports moved to `reports/` at the project root, resolved from the module
+  rather than the working directory. The register is written atomically.
+- UI rebuilt: target and method selection, verification choice, certificate
+  metadata form, background worker so long wipes do not freeze the interface.
+- `start_wipe.sh` fixed — it referenced a directory that does not exist.
+
+### Fixed
+
+- **`pytz` was missing from `requirements.txt`** while `verify_page.py` imported
+  it — a fresh install crashed on startup.
+- **`wipe_partition()` was not a wipe.** It called `os.remove()` in a loop,
+  deleting directory entries without overwriting any data, while the interface
+  presented it as sanitization. Replaced with folder sanitization that overwrites
+  and verifies each file.
+- **`wipe_os()` could never work.** It invoked Linux `dd` against `/dev/sda` and
+  was reachable from the running OS on Windows.
+- Enums are now plain `Enum` rather than `str, Enum`: Qt flattened them to bare
+  strings through widget item data, silently breaking `.value` access.
+- Windows device enumeration used a non-existent `Get-PhysicalDisk -Number`
+  parameter.
+
+### Security
+
+- `keys/` and `reports/` are gitignored. Certificates name real media, case
+  sources and operators.
+- Private keys are written `0600` where the platform supports it.
+
+### Known gaps
+
+- Drive commands and the live ISO have **never been run against physical
+  hardware**. Parsers are unit-tested; the commands are not validated.
+- No TCG Opal / Enterprise SSC support (Table A-5 Purge option 3, Table A-8
+  Purge option 2).
+- Secondary verification is not independent — §4.7.3 asks for a tool from a
+  separate developer.
+- No third-party certification. See [docs/validation.md](docs/validation.md).
+
+---
+
+## 1.0 and earlier
+
+Pre-rebuild history is in the git log. The tool supported file wiping with
+multi-pass overwrite, a directory-delete "partition wipe", and a three-field
+signed report.

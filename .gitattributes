@@ -1,0 +1,19 @@
+# Shell scripts and the live-image config must keep LF endings. A CRLF checkout
+# on Windows would be committed back with CRLF, and the ISO build would then
+# fail on Linux with a confusing "bad interpreter" error.
+*.sh            text eol=lf
+*.hook.chroot   text eol=lf
+*.list.chroot   text eol=lf
+*.service       text eol=lf
+*.rules         text eol=lf
+iso/config/includes.chroot/usr/local/bin/*  text eol=lf
+
+# Normalize everything else in the repository.
+*.py    text
+*.md    text
+*.json  text
+*.txt   text
+
+*.pdf   binary
+*.iso   binary
+*.pem   binary

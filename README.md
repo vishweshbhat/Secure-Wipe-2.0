@@ -50,7 +50,7 @@ Run it:
 python ui/main.py
 ```
 
-Dry run is on by default. Whole-device work needs Administrator (Windows) or
+Simulation is on by default. Whole-device work needs Administrator (Windows) or
 root (Linux). For evidentiary work, build the bootable image instead:
 
 ```bash
@@ -58,6 +58,13 @@ sudo ./iso/build.sh
 ```
 
 Full instructions: **[Installation](docs/installation.md)**.
+
+Run the tests (no hardware needed; nothing outside a temp folder is written):
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
 
 ---
 
@@ -165,6 +172,7 @@ See [Safety behaviour](docs/safety.md).
 ```
 src/          Sanitization engine, verification, certificates, device handling
 ui/           PySide6 interface (Sanitize / Verify / Settings)
+tests/        pytest suite for the engine, certificates, guards and UI
 tools/        Key generation CLI
 iso/          Live ISO build (Debian live-build)
 docs/         Documentation

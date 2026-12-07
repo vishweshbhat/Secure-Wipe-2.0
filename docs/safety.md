@@ -72,7 +72,11 @@ the filesystem may write back cached blocks over your pattern, and verification
 may read cached data rather than the media. The result is neither a reliable
 wipe nor a reliable verification.
 
-**Resolution.** `umount` every filesystem on the device, then Refresh.
+**Resolution.** Press **Dismount volumes** below the drive list, or `umount`
+every filesystem on the device yourself, then Rescan. The button refuses the
+system disk and the disk ByteShift runs from, and erases nothing: on Windows it
+runs `mountvol <letter>:\ /p`, and the volume returns when the drive is
+reconnected.
 
 > This is also why the live image mounts nothing automatically. An eager
 > automounter would block legitimate targets as well as risking evidence.

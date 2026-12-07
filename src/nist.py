@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 TOOL_NAME = "ByteShift"
-TOOL_VERSION = "2.0"
+TOOL_VERSION = "2.1"
 STANDARD = "NIST SP 800-88 Rev. 1"
 
 BUILD_INFO_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "BUILD_INFO")

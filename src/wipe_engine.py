@@ -415,19 +415,28 @@ def sanitize_device(
     reset_hidden_areas=False,
     unfreeze=False,
     progress=None,
+    media_type=None,
 ):
-    """Sanitize a whole storage device and verify the result."""
+    """Sanitize a whole storage device and verify the result.
+
+    `media_type` is the operator's statement of the media, used only when the
+    drive does not report it itself (typically behind a USB bridge).
+    """
     device = find_device(device_path) or Device(path=device_path)
+    if device.media_type is MediaType.UNKNOWN and media_type is not None:
+        effective_media = media_type
+    else:
+        effective_media = device.media_type
     outcome = SanitizationOutcome(
         target=device_path,
         target_type="Device",
         method_key=method_key,
-        media_type=device.media_type,
+        media_type=effective_media,
         started_at=_now(),
         dry_run=dry_run,
         device=device,
     )
-    outcome.caveats = nist.caveats_for(method_key, device.media_type) + [nist.HPA_DCO_CAVEAT]
+    outcome.caveats = nist.caveats_for(method_key, effective_media) + [nist.HPA_DCO_CAVEAT]
 
     method = nist.METHODS.get(method_key)
     if method is None:
@@ -491,6 +500,8 @@ def _overwrite_device(outcome, device, method_key, verification_type, progress):
         length = device_size(device.path)
     except OSError as exc:
         return _finish(outcome, False, f"Could not open device: {exc}")
+    if length <= 0:
+        return _finish(outcome, False, f"Could not determine the size of {device.path}")
     outcome.target_size = length
 
     try:
@@ -635,6 +646,8 @@ def verify_only(target_path, expected_tile=b"\x00", verification_type=Verificati
         length = os.path.getsize(target_path)
     else:
         length = device_size(target_path)
+    if length <= 0:
+        raise OSError(f"{target_path} is empty or its size could not be determined")
 
     with open(target_path, "rb", buffering=0) as handle:
         if verification_type is VerificationType.FULL:

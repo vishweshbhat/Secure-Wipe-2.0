@@ -135,9 +135,12 @@ def sample_locations(length, subsections=DEFAULT_SUBSECTIONS, rng=None):
     if length <= 0:
         return []
 
+    # Raw Windows disk handles reject reads whose offset or size is not a
+    # whole number of sectors, so every sample is kept sector-aligned.
     subsections = max(1, min(subsections, length // SECTOR or 1))
-    subsection_size = length // subsections
-    sample_size = max(SECTOR, math.ceil(subsection_size * SUBSECTION_SAMPLE_FRACTION))
+    subsection_size = max(SECTOR, (length // subsections) // SECTOR * SECTOR)
+    subsections = max(1, min(subsections, length // subsection_size))
+    sample_size = _align_up(math.ceil(subsection_size * SUBSECTION_SAMPLE_FRACTION))
 
     locations = []
     for index in range(subsections):
@@ -149,19 +152,23 @@ def sample_locations(length, subsections=DEFAULT_SUBSECTIONS, rng=None):
             locations.append((base, span))
             continue
 
-        half = span // 2
+        half = span // 2 // SECTOR * SECTOR
         for half_index in range(SAMPLES_PER_SUBSECTION):
             half_start = base + half_index * half
             half_end = half_start + half if half_index == 0 else end
             highest = half_end - sample_size
             offset = rng.randint(half_start, highest) if highest > half_start else half_start
-            locations.append((offset, sample_size))
+            locations.append((offset // SECTOR * SECTOR, sample_size))
 
     # Section 4.7.3(2)(a): always include the first and last addressable location.
     locations.append((0, min(SECTOR, length)))
     locations.append((max(0, length - SECTOR), min(SECTOR, length)))
 
     return _merge(sorted(locations))
+
+
+def _align_up(value):
+    return max(SECTOR, -(-value // SECTOR) * SECTOR)
 
 
 def _merge(locations):

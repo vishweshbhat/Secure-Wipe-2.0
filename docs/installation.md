@@ -40,7 +40,6 @@ pip install -r ui/requirements.txt
 | `PySide6` | Interface |
 | `cryptography` | RSA-PSS certificate signing |
 | `reportlab` | PDF certificates |
-| `pytz` | Local-time display in the register |
 
 On Linux, add the drive utilities:
 

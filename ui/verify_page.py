@@ -1,29 +1,34 @@
 import datetime
+import json
 import os
 
-import pytz
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
-    QLabel,
+    QHeaderView,
     QLineEdit,
+    QMenu,
+    QPlainTextEdit,
     QPushButton,
-    QScrollArea,
-    QTextEdit,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from src import keys as key_store
 from src import reports, wipe_engine, wipe_history
+from src.device import list_devices
 from src.nist import VerificationType
 
-from theme import STYLESHEET
+import theme
+from widgets import Card, KeyValueList, PageHeader, VerdictBanner, Worker, label, scroll_area
 
-LOCAL_TZ = pytz.timezone("Asia/Kolkata")
+REGISTER_COLUMNS = ("Completed", "Certificate", "Target", "Method", "Verification", "Result")
 
 
 def _to_local(iso_timestamp):
@@ -31,286 +36,343 @@ def _to_local(iso_timestamp):
         return "-"
     try:
         parsed = datetime.datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
-        return parsed.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
+        return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
     except ValueError:
         return iso_timestamp
+
+
+def _path_row(placeholder, on_browse, extra=None):
+    row = QHBoxLayout()
+    edit = QLineEdit()
+    edit.setPlaceholderText(placeholder)
+    row.addWidget(edit, 1)
+    if extra is not None:
+        row.addWidget(extra)
+    browse = QPushButton("Browse")
+    browse.setIcon(theme.icon("folder", theme.TEXT, 15))
+    browse.clicked.connect(on_browse)
+    row.addWidget(browse)
+    return row, edit
 
 
 class VerifyPage(QWidget):
     def __init__(self):
         super().__init__()
-        self.setStyleSheet(STYLESHEET)
+        self.worker = None
+        self.records = []
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(32, 28, 32, 24)
+        root.setSpacing(22)
+        root.addWidget(PageHeader(
+            "Verify",
+            "Check a certificate's signature, independently re-read media, or "
+            "search the sanitization register.",
+        ))
 
         body = QWidget()
-        scroll.setWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(24, 18, 24, 18)
-        layout.setSpacing(12)
-        layout.setAlignment(Qt.AlignTop)
-
-        header = QLabel("Verify")
-        header.setObjectName("header")
-        layout.addWidget(header)
-
-        subtitle = QLabel(
-            "Check a certificate signature, search the sanitization register, "
-            "or independently re-verify media."
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
-
-        layout.addWidget(self._certificate_group())
-        layout.addWidget(self._register_group())
-        layout.addWidget(self._media_group())
-
-        self.output = QTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setObjectName("result")
-        self.output.setMinimumHeight(200)
-        layout.addWidget(self.output)
-
-    def _certificate_group(self):
-        group = QGroupBox("Certificate signature")
-        layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 10, 0)
+        layout.setSpacing(18)
 
         row = QHBoxLayout()
-        self.cert_path = QLineEdit()
-        self.cert_path.setPlaceholderText("Path to a signed certificate (.json)")
-        browse = QPushButton("Browse...")
-        browse.setObjectName("small")
-        browse.clicked.connect(self._browse_certificate)
-        row.addWidget(self.cert_path)
-        row.addWidget(browse)
+        row.setSpacing(18)
+        row.addWidget(self._certificate_card(), 1)
+        row.addWidget(self._media_card(), 1)
         layout.addLayout(row)
 
-        key_row = QHBoxLayout()
-        self.key_path = QLineEdit()
-        self.key_path.setPlaceholderText("Public key (leave blank to use this installation's key)")
-        key_browse = QPushButton("Browse...")
-        key_browse.setObjectName("small")
-        key_browse.clicked.connect(self._browse_key)
-        key_row.addWidget(self.key_path)
-        key_row.addWidget(key_browse)
-        layout.addLayout(key_row)
+        self.result_card = Card("Result", icon="info")
+        self.verdict = VerdictBanner()
+        self.result_card.add(self.verdict)
+        self.result_rows = KeyValueList(key_width=120)
+        self.result_card.add(self.result_rows)
+        self.result_text = QPlainTextEdit()
+        self.result_text.setObjectName("details")
+        self.result_text.setReadOnly(True)
+        self.result_text.setMinimumHeight(120)
+        self.result_card.add(self.result_text)
+        self.result_card.setVisible(False)
+        layout.addWidget(self.result_card)
 
+        layout.addWidget(self._register_card())
+        layout.addStretch()
+        root.addWidget(scroll_area(body), 1)
+
+    # --- cards --------------------------------------------------------------
+
+    def _certificate_card(self):
+        card = Card(
+            "Certificate signature",
+            "Confirms a JSON certificate is unaltered and names the key that signed it.",
+            icon="file-check",
+        )
+        card.add(label("CERTIFICATE (.JSON)", "fieldLabel"))
+        row, self.cert_path = _path_row("Path to a signed certificate", self._browse_certificate)
+        card.add(row)
+        card.add(label("PUBLIC KEY", "fieldLabel"))
+        row, self.key_path = _path_row("Leave blank to use this installation's key", self._browse_key)
+        card.add(row)
         button = QPushButton("Verify certificate")
+        button.setObjectName("primary")
+        button.setIcon(theme.icon("shield-check", theme.ON_ACCENT, 16))
         button.clicked.connect(self.verify_certificate)
-        layout.addWidget(button)
-        return group
+        card.add(button)
+        card.body.addStretch()
+        return card
 
-    def _register_group(self):
-        group = QGroupBox("Sanitization register")
-        layout = QVBoxLayout(group)
-
-        self.query = QLineEdit()
-        self.query.setPlaceholderText(
-            "SHA-256 hash, certificate ID, device serial number, or target path"
+    def _media_card(self):
+        card = Card(
+            "Re-verify media",
+            "Reads a target back and confirms it holds only zeros. NIST 4.7.3 asks "
+            "for a secondary check on 20% of media, ideally with a different tool.",
+            icon="search",
         )
-        self.query.returnPressed.connect(self.search_register)
-        layout.addWidget(self.query)
-
-        row = QHBoxLayout()
-        search = QPushButton("Search register")
-        search.clicked.connect(self.search_register)
-        show_all = QPushButton("Show all")
-        show_all.setObjectName("small")
-        show_all.clicked.connect(self.show_all_records)
-        row.addWidget(search)
-        row.addWidget(show_all)
-        layout.addLayout(row)
-        return group
-
-    def _media_group(self):
-        group = QGroupBox("Independent media re-verification (NIST 4.7.3 secondary check)")
-        layout = QVBoxLayout(group)
-
-        note = QLabel(
-            "Reads the target back and confirms it holds only zeros. Use on media "
-            "sanitized with a zero-fill method; a different tool should ideally "
-            "perform this check."
-        )
-        note.setObjectName("note")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-
-        row = QHBoxLayout()
-        self.media_path = QLineEdit()
-        self.media_path.setPlaceholderText(r"File path, or device such as \\.\PhysicalDrive1")
-        browse = QPushButton("Browse...")
-        browse.setObjectName("small")
-        browse.clicked.connect(self._browse_media)
-        row.addWidget(self.media_path)
-        row.addWidget(browse)
-        layout.addLayout(row)
-
-        mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel("Method:"))
+        card.add(label("FILE OR DRIVE", "fieldLabel"))
+        pick = QPushButton("Drive")
+        pick.setIcon(theme.icon("drive", theme.TEXT, 15))
+        pick.clicked.connect(lambda: self._pick_device(pick))
+        row, self.media_path = _path_row(r"File, or a drive such as \\.\PhysicalDrive1", self._browse_media, pick)
+        card.add(row)
+        card.add(label("COVERAGE", "fieldLabel"))
         self.mode = QComboBox()
-        self.mode.addItem("Sampling (NIST 4.7.3)", VerificationType.SAMPLING)
+        self.mode.addItem("Sampling (NIST 4.7.3, 10%+)", VerificationType.SAMPLING)
         self.mode.addItem("Full (every byte)", VerificationType.FULL)
-        mode_row.addWidget(self.mode)
-        mode_row.addStretch()
-        layout.addLayout(mode_row)
+        card.add(self.mode)
+        self.reverify_btn = QPushButton("Re-verify media")
+        self.reverify_btn.setObjectName("primary")
+        self.reverify_btn.setIcon(theme.icon("search", theme.ON_ACCENT, 16))
+        self.reverify_btn.clicked.connect(self.reverify_media)
+        card.add(self.reverify_btn)
+        card.body.addStretch()
+        return card
 
-        button = QPushButton("Re-verify media")
-        button.clicked.connect(self.reverify_media)
-        layout.addWidget(button)
-        return group
+    def _register_card(self):
+        count = QPushButton("Show all")
+        count.setObjectName("ghost")
+        count.setIcon(theme.icon("list", theme.MUTED, 15))
+        count.clicked.connect(self.show_all_records)
+        card = Card(
+            "Sanitization register",
+            "Every certificate this installation has issued. Double-click a row to open its PDF.",
+            icon="list",
+            trailing=count,
+        )
+        row = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Search by SHA-256, certificate ID, serial number or path")
+        self.query.addAction(theme.icon("search", theme.FAINT, 16), QLineEdit.LeadingPosition)
+        self.query.returnPressed.connect(self.search_register)
+        search = QPushButton("Search")
+        search.setObjectName("primary")
+        search.clicked.connect(self.search_register)
+        row.addWidget(self.query, 1)
+        row.addWidget(search)
+        card.add(row)
 
-    # --- actions -------------------------------------------------------
+        self.table = QTableWidget(0, len(REGISTER_COLUMNS))
+        self.table.setHorizontalHeaderLabels([c.upper() for c in REGISTER_COLUMNS])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setWordWrap(False)
+        self.table.setMinimumHeight(300)
+        header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.cellDoubleClicked.connect(self._open_record)
+        card.add(self.table)
+        self.register_hint = label("", "muted")
+        card.add(self.register_hint)
+        return card
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.query.text().strip():
+            self.show_all_records()
+
+    # --- browsing -----------------------------------------------------------
 
     def _browse_certificate(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Select certificate", reports.REPORTS_DIR, "JSON certificates (*.json)"
         )
         if path:
-            self.cert_path.setText(path)
+            self.cert_path.setText(os.path.normpath(path))
 
     def _browse_key(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select public key", "", "PEM keys (*.pem)")
         if path:
-            self.key_path.setText(path)
+            self.key_path.setText(os.path.normpath(path))
 
     def _browse_media(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select file to re-verify")
         if path:
-            self.media_path.setText(path)
+            self.media_path.setText(os.path.normpath(path))
+
+    def _pick_device(self, anchor):
+        menu = QMenu(self)
+        try:
+            devices = list_devices()
+        except Exception as exc:
+            menu.addAction(f"Could not list drives: {exc}").setEnabled(False)
+            devices = []
+        for device in devices:
+            action = menu.addAction(theme.icon("usb" if device.removable else "drive", theme.MUTED, 16), device.label())
+            action.triggered.connect(lambda _checked=False, p=device.path: self.media_path.setText(p))
+        if not devices:
+            menu.addAction("No drives found").setEnabled(False)
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def set_verification_hash(self, value):
         if value:
             self.query.setText(value)
+            self.search_register()
+
+    # --- results ------------------------------------------------------------
+
+    def _show(self, tone, title, subtitle="", rows=(), text=""):
+        self.verdict.set(tone, title, subtitle)
+        self.result_rows.set_rows(list(rows))
+        self.result_rows.setVisible(bool(rows))
+        self.result_text.setPlainText(text)
+        self.result_text.setVisible(bool(text))
+        self.result_card.setVisible(True)
 
     def verify_certificate(self):
         path = self.cert_path.text().strip()
         if not path:
-            self.output.setPlainText("Select a certificate file first.")
+            self._show("warning", "Select a certificate first")
             return
-
         key_path = self.key_path.text().strip() or None
         if key_path is None and not key_store.keys_exist():
-            self.output.setPlainText(
-                "No public key available. Provide one, or generate a keypair with "
-                "python tools/generate_keys.py"
+            self._show(
+                "warning", "No public key available",
+                "Provide the signer's public key, or generate a keypair in Settings.",
             )
             return
 
         try:
             valid, message = reports.verify_certificate(path, public_key_path=key_path)
+            with open(path, "r", encoding="utf-8") as handle:
+                document = json.load(handle)
         except Exception as exc:
-            self.output.setPlainText(f"Could not verify: {exc}")
+            self._show("danger", "Could not verify", str(exc))
             return
 
-        import json
-
-        with open(path, "r", encoding="utf-8") as handle:
-            document = json.load(handle)
         certificate = document.get("certificate", {})
         sanitization = certificate.get("sanitization", {})
         verification = certificate.get("verification") or {}
-
-        lines = [
-            "SIGNATURE VALID" if valid else "SIGNATURE INVALID",
-            message,
-            "",
-            f"Certificate ID  : {certificate.get('certificate_id', '-')}",
-            f"Standard        : {certificate.get('standard', '-')}",
-            f"Tool            : {certificate.get('tool_used', '-')}",
-            f"Dry run         : {certificate.get('dry_run')}",
-            f"Target          : {sanitization.get('target', '-')}",
-            f"Description     : {sanitization.get('description', '-')}",
-            f"Method          : {sanitization.get('method_used', '-')}",
-            f"Result          : {sanitization.get('result', '-')}",
-            f"Completed       : {_to_local(sanitization.get('completed_at'))}",
-            f"Verification    : {verification.get('verification_method', 'None')} "
-            f"- {verification.get('result', 'Not verified')} "
-            f"({verification.get('coverage_percent', 0)}% coverage)",
+        rows = [
+            ("Certificate ID", certificate.get("certificate_id", "-"), {"mono": True}),
+            ("Target", sanitization.get("target", "-")),
+            ("Method", f"{sanitization.get('description', '-')}  ·  {sanitization.get('method_used', '-')}"),
+            ("Result", sanitization.get("result", "-")),
+            ("Completed", _to_local(sanitization.get("completed_at"))),
+            (
+                "Verification",
+                f"{verification.get('verification_method', 'None')}: "
+                f"{verification.get('result', 'Not verified')} "
+                f"({verification.get('coverage_percent', 0)}% coverage)",
+            ),
+            ("Standard", certificate.get("standard", "-")),
+            ("Tool", certificate.get("tool_used", "-")),
         ]
         if certificate.get("dry_run"):
-            lines += ["", "NOTE: this certificate records a SIMULATION. No data was destroyed."]
-        self.output.setPlainText("\n".join(lines))
-
-    def search_register(self):
-        query = self.query.text().strip()
-        if not query:
-            self.output.setPlainText("Enter a hash, certificate ID, serial number or path.")
-            return
-        matches = wipe_history.find_records(query)
-        if not matches:
-            self.output.setPlainText(
-                f"No register entry matches '{query}'.\n\n"
-                "The target may have been sanitized by another installation, or "
-                "the register file may be missing."
-            )
-            return
-        self.output.setPlainText(self._format_records(matches))
-
-    def show_all_records(self):
-        records = wipe_history.load_wipe_history()
-        if not records:
-            self.output.setPlainText("The sanitization register is empty.")
-            return
-        self.output.setPlainText(self._format_records(records))
-
-    def _format_records(self, records):
-        blocks = [f"{len(records)} register entr{'y' if len(records) == 1 else 'ies'}:", ""]
-        for record in records:
-            blocks.append(f"Certificate  : {record.get('certificate_id', '-')}")
-            blocks.append(f"Target       : {record.get('target', '-')}")
-            blocks.append(f"Media type   : {record.get('media_type', '-')}")
-            blocks.append(f"Serial       : {record.get('serial_number') or '-'}")
-            blocks.append(
-                f"Method       : {record.get('sanitization_description', '-')} "
-                f"/ {record.get('method_used', '-')}"
-            )
-            blocks.append(
-                f"Verification : {record.get('verification_method', '-')} "
-                f"- {record.get('verification_result', '-')}"
-            )
-            blocks.append(f"Result       : {record.get('result', '-')}")
-            blocks.append(f"Completed    : {_to_local(record.get('completed_at'))}")
-            if record.get("dry_run"):
-                blocks.append("Mode         : DRY RUN (simulation only)")
-            if record.get("pre_sanitization_sha256"):
-                blocks.append(f"Pre-wipe hash: {record['pre_sanitization_sha256']}")
-            blocks.append(f"PDF          : {record.get('pdf_certificate', '-')}")
-            blocks.append("-" * 70)
-        return "\n".join(blocks)
+            rows.append(("Mode", "SIMULATION: no data was destroyed", {"tone": "accent"}))
+        if valid:
+            self._show("success", "Signature valid", message, rows)
+        else:
+            self._show("danger", "Signature invalid", message, rows)
 
     def reverify_media(self):
         path = self.media_path.text().strip()
         if not path:
-            self.output.setPlainText("Enter a file or device path to re-verify.")
+            self._show("warning", "Enter a file or drive to re-verify")
             return
-        try:
-            result = wipe_engine.verify_only(
-                path, expected_tile=b"\x00" * 512,
-                verification_type=self.mode.currentData(),
-            )
-        except OSError as exc:
-            self.output.setPlainText(
-                f"Could not read {path}: {exc}\n\n"
-                "Raw device access requires Administrator/root privileges."
-            )
-            return
+        mode = self.mode.currentData()
+        self.reverify_btn.setEnabled(False)
+        self.reverify_btn.setText("Reading...")
+        self.worker = Worker(lambda _progress: wipe_engine.verify_only(
+            path, expected_tile=b"\x00" * 512, verification_type=mode,
+        ))
+        self.worker.completed.connect(lambda result: self._on_reverified(path, result))
+        self.worker.failed.connect(lambda message: self._show(
+            "danger", f"Could not read {path}", message + "\n\nRaw drive access needs Administrator/root.",
+        ))
+        self.worker.finished.connect(self._reverify_done)
+        self.worker.start()
 
-        lines = [result.summary(), ""]
+    def _reverify_done(self):
+        self.worker = None
+        self.reverify_btn.setEnabled(True)
+        self.reverify_btn.setText("Re-verify media")
+
+    def _on_reverified(self, path, result):
+        rows = [
+            ("Target", path),
+            ("Coverage", f"{result.bytes_checked:,} of {result.target_size:,} bytes ({result.coverage_ratio * 100:.2f}%)"),
+            ("Locations", f"{result.locations_checked:,}"),
+            ("Mismatches", f"{result.mismatch_count:,} byte(s)"),
+        ]
+        text = ""
         if result.mismatches:
-            lines.append("Residual non-zero data found at:")
-            lines += [
-                f"  offset {m['offset']:,} - found {m['found']}, expected {m['expected']}"
+            text = "Residual non-zero data found at:\n" + "\n".join(
+                f"  offset {m['offset']:,}: found {m['found']}, expected {m['expected']}"
                 for m in result.mismatches
-            ]
-            lines.append("")
-            lines.append("The media does NOT appear to be sanitized.")
-        elif result.passed:
-            lines.append("No residual data found at the locations checked.")
-        self.output.setPlainText("\n".join(lines))
+            )
+        if result.passed:
+            self._show("success", "No residual data found", result.summary(), rows, text)
+        else:
+            self._show("danger", "Media does NOT appear sanitized", result.summary(), rows, text)
+
+    # --- register -----------------------------------------------------------
+
+    def search_register(self):
+        query = self.query.text().strip()
+        if not query:
+            self.show_all_records()
+            return
+        self._fill_table(wipe_history.find_records(query), f"matching '{query}'")
+
+    def show_all_records(self):
+        self.query.clear()
+        self._fill_table(wipe_history.load_wipe_history(), "in the register")
+
+    def _fill_table(self, records, scope):
+        self.records = list(reversed(records))
+        self.table.setRowCount(len(self.records))
+        for row, record in enumerate(self.records):
+            if record.get("dry_run"):
+                result, color = "Simulation", theme.ACCENT
+            elif record.get("result") == "Success":
+                result, color = "Success", theme.SUCCESS
+            else:
+                result, color = record.get("result") or "Failed", theme.DANGER
+            values = (
+                _to_local(record.get("completed_at")),
+                record.get("certificate_id", "-"),
+                record.get("target", "-"),
+                f"{record.get('sanitization_description', '-')} · {record.get('method_used', '-')}",
+                f"{record.get('verification_method', '-')}: {record.get('verification_result', '-')}",
+                result,
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                if column == len(values) - 1:
+                    item.setForeground(QColor(color))
+                self.table.setItem(row, column, item)
+        count = len(self.records)
+        if count:
+            self.register_hint.setText(f"{count} certificate{'s' if count != 1 else ''} {scope}.")
+        else:
+            self.register_hint.setText(f"No certificates {scope}.")
+
+    def _open_record(self, row, _column):
+        pdf = self.records[row].get("pdf_certificate")
+        if pdf and os.path.exists(pdf):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(pdf))

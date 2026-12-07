@@ -4,6 +4,47 @@ Notable changes to ByteShift. Dates are UTC.
 
 ---
 
+## 2.1 — 2026-12-07
+
+### Changed
+
+**Interface redesign.** A sidebar workspace replaces the top tab bar. Sanitize is
+a three-step form (target, method, certificate) beside a job summary panel that
+holds the Run button, progress and the result verdict. Drives are listed as
+cards with media, bus and safety flags; the system disk is shown but cannot be
+selected, with the reason on the card. Methods are cards carrying their Clear or
+Purge category and NIST reference. Live mode is a red toggle, and the ERASE
+confirmation is a dedicated dialog whose button stays disabled until the phrase
+is typed. Verify shows the register as a searchable table; double-click opens
+the PDF. Operator details can be remembered between sessions.
+
+**Media type for USB drives can be set.** USB bridges do not report the media,
+so pen drives were stuck at *Unknown* and their certificates omitted the Table
+A-8 flash caveat. The operator's choice now applies whenever the drive itself
+reports nothing (`sanitize_device(media_type=...)`); a reported type still wins.
+
+### Added
+
+- **Dismount volumes** for a selected non-system drive (`mountvol /p` on
+  Windows, `umount` on Linux). Erases nothing; refuses the system disk and the
+  disk ByteShift runs from.
+- Automated tests: `pytest` covers file and folder wipes, certificate signing
+  and tamper detection, sampling alignment, every safety guard, and the UI flow.
+
+### Fixed
+
+- **Sampling verification failed on Windows drives.** Sample offsets and sizes
+  were not sector-aligned, and raw `\\.\PhysicalDriveN` handles reject unaligned
+  reads. Samples are now aligned to 512 bytes.
+- **Drive size on Windows** is read with `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`
+  instead of seeking to the end of the handle. A size of zero now fails the job
+  instead of passing verification over 0 bytes.
+- **Startup hang.** `pytz` scanned every zoneinfo file on import, which took
+  over a minute when the virtualenv sat in a OneDrive folder. Timestamps now use
+  the machine's local time zone, and `pytz` is no longer a dependency.
+
+---
+
 ## 2.0 — 2026-09-15
 
 Rebuilt around NIST SP 800-88 Rev. 1 after reading the standard end to end.

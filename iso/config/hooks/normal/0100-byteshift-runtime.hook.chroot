@@ -16,8 +16,7 @@ echo "I: installing Python dependencies"
 "${VENV}/bin/pip" install --no-cache-dir \
     "PySide6-Essentials>=6.5.0" \
     "cryptography>=40.0.0" \
-    "reportlab>=3.6.12" \
-    "pytz>=2023.3"
+    "reportlab>=3.6.12"
 
 # Record exact versions so a certificate can be traced to a known dependency set.
 "${VENV}/bin/pip" freeze > "${APP}/BUILD_INFO.packages"

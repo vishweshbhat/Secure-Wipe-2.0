@@ -4,15 +4,14 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget, QToolBar
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QStackedWidget, QWidget
 
 from src.nist import STANDARD, TOOL_IDENTIFIER
 
+import theme
 from home_page import HomePage
-from navigation import NavigationBar
+from navigation import Sidebar
 from settings_page import SettingsPage
-from theme import STYLESHEET
 from verify_page import VerifyPage
 
 
@@ -20,43 +19,48 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{TOOL_IDENTIFIER} - Media Sanitization ({STANDARD})")
-        self.setMinimumSize(760, 780)
-        self.setStyleSheet(STYLESHEET)
+        self.setWindowIcon(theme.icon("shield-check", theme.ACCENT, 32))
+        self.setMinimumSize(1120, 720)
+        self.resize(1360, 880)
+
+        central = QWidget()
+        central.setObjectName("content")
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.setCentralWidget(central)
+
+        self.sidebar = Sidebar()
+        layout.addWidget(self.sidebar)
 
         self.stack = QStackedWidget()
-        self.setCentralWidget(self.stack)
-
+        layout.addWidget(self.stack, 1)
         self.home_page = HomePage()
         self.verify_page = VerifyPage()
         self.settings_page = SettingsPage()
         for page in (self.home_page, self.verify_page, self.settings_page):
             self.stack.addWidget(page)
 
-        self.nav_widget = NavigationBar()
-        toolbar = QToolBar()
-        toolbar.setMovable(False)
-        toolbar.setFloatable(False)
-        toolbar.addWidget(self.nav_widget)
-        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        self.sidebar.page_selected.connect(self.show_page)
+        self.settings_page.keys_changed.connect(self.sidebar.refresh_status)
 
-        self.nav_widget.home_clicked.connect(lambda: self.stack.setCurrentIndex(0))
-        self.nav_widget.verify_clicked.connect(self.go_to_verify)
-        self.nav_widget.settings_clicked.connect(self.go_to_settings)
-
-    def go_to_verify(self):
-        outcome = self.home_page.last_outcome
-        if outcome is not None and outcome.pre_wipe_hash:
-            self.verify_page.set_verification_hash(outcome.pre_wipe_hash)
-        self.stack.setCurrentIndex(1)
-
-    def go_to_settings(self):
-        self.settings_page.refresh()
-        self.stack.setCurrentIndex(2)
+    def show_page(self, index):
+        if index == 1:
+            outcome = self.home_page.last_outcome
+            if outcome is not None and outcome.pre_wipe_hash:
+                self.verify_page.set_verification_hash(outcome.pre_wipe_hash)
+        elif index == 2:
+            self.settings_page.refresh()
+        self.sidebar.select(index)
+        self.sidebar.refresh_status()
+        self.stack.setCurrentIndex(index)
 
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("ByteShift")
+    app.setOrganizationName("ByteShift")
+    theme.apply(app)
     window = MainWindow()
     window.show()
     return app.exec()

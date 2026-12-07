@@ -350,9 +350,96 @@ def is_elevated():
 
 def device_size(path):
     """Addressable size of a block device in bytes."""
+    if SYSTEM == "Windows" and path.startswith("\\\\.\\"):
+        return _windows_disk_length(path)
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
         return handle.tell()
+
+
+def _windows_disk_length(path):
+    """Disk size from IOCTL_DISK_GET_DRIVE_GEOMETRY_EX.
+
+    Seeking to the end of a raw disk handle does not report its size on
+    Windows. This IOCTL needs no read access, so it also works unelevated.
+    """
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.DeviceIoControl.restype = wintypes.BOOL
+    kernel32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    file_share_read_write = 0x3
+    open_existing = 3
+    ioctl_disk_get_drive_geometry_ex = 0x000700A0
+
+    handle = kernel32.CreateFileW(path, 0, file_share_read_write, None, open_existing, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buffer = ctypes.create_string_buffer(256)
+        returned = wintypes.DWORD(0)
+        ok = kernel32.DeviceIoControl(
+            handle, ioctl_disk_get_drive_geometry_ex, None, 0,
+            buffer, ctypes.sizeof(buffer), ctypes.byref(returned), None,
+        )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        # DISK_GEOMETRY_EX: a 24-byte DISK_GEOMETRY followed by LARGE_INTEGER DiskSize.
+        return ctypes.c_longlong.from_buffer_copy(buffer.raw[24:32]).value
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def dismount_volumes(device):
+    """Take every mounted volume on a non-system disk offline.
+
+    Raw writes beneath a mounted volume are refused (Windows) or race the page
+    cache (Linux), so a disk must be dismounted before a whole-device wipe.
+    Nothing is erased: on Windows the volume is taken offline with
+    `mountvol /p` and returns when the drive is unplugged and reconnected.
+    """
+    if device.is_system is None or device.is_boot is None:
+        raise SafetyError(
+            f"Cannot confirm whether {device.path} hosts the running operating "
+            "system. Refusing to dismount it."
+        )
+    if device.is_system or device.is_boot or device.hosts_tool or device.is_live_media:
+        raise SafetyError(
+            f"{device.path} hosts the running system or this ByteShift "
+            "installation. Refusing to dismount it."
+        )
+    if not is_elevated():
+        raise SafetyError(
+            "Dismounting volumes requires elevation. Re-run as Administrator "
+            "(Windows) or root (Linux)."
+        )
+
+    dismounted, failures = [], []
+    for point in device.mountpoints or []:
+        if SYSTEM == "Windows":
+            argv = ["mountvol", point.rstrip("\\") + "\\", "/p"]
+        else:
+            argv = ["umount", point]
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        if result.returncode == 0:
+            dismounted.append(point)
+        else:
+            detail = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+            failures.append(f"{point}: {detail}")
+
+    if failures:
+        raise RuntimeError("Could not dismount " + "; ".join(failures))
+    return dismounted
 
 
 def assert_safe_target(device, allow_system=False):

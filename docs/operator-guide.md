@@ -206,7 +206,8 @@ For casework, a defensible sequence:
 | Target is the system disk | Boot the live ISO and sanitize from there |
 | Drive is frozen | Tick *Attempt to unfreeze*, or hot-plug it |
 | HPA or DCO present | Tick *Reset hidden areas* |
-| Disk has mounted filesystems | Unmount them first |
+| Disk has mounted filesystems | Press **Dismount volumes** under the drive list (erases nothing; reconnect the drive to remount) |
+| USB drive shows media type *Unknown* | Set it yourself: pen drives and memory cards are Flash Memory, a USB hard-disk enclosure is Magnetic |
 | Drive in a USB enclosure reports no ATA support | Connect to a motherboard SATA port |
 | Verification failed | Do not re-run blindly — see [troubleshooting.md](troubleshooting.md) |
 

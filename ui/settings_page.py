@@ -1,180 +1,182 @@
 import os
 import platform
-import subprocess
 import sys
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QMessageBox,
-    QPushButton,
-    QScrollArea,
-    QTextEdit,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from src import keys as key_store
 from src import nist, reports
 from src.device import is_elevated
 from src.nist import MediaType
 
-from theme import STYLESHEET
+import theme
+from widgets import Card, KeyValueList, Notice, PageHeader, chip, divider, label, scroll_area
+
+CATEGORY_TONES = {"Clear": "info", "Purge": "purge", "Destroy": "danger"}
+
+
+def _open_folder(path):
+    os.makedirs(path, exist_ok=True)
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
 class SettingsPage(QWidget):
+    keys_changed = Signal()
+
     def __init__(self):
         super().__init__()
-        self.setStyleSheet(STYLESHEET)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        outer.addWidget(scroll)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(32, 28, 32, 24)
+        root.setSpacing(22)
+        root.addWidget(PageHeader(
+            "Settings",
+            "Signing key, file locations, and what this machine can do.",
+        ))
 
         body = QWidget()
-        scroll.setWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(24, 18, 24, 18)
-        layout.setSpacing(12)
-        layout.setAlignment(Qt.AlignTop)
+        layout.setContentsMargins(0, 0, 10, 0)
+        layout.setSpacing(18)
 
-        header = QLabel("Settings")
-        header.setObjectName("header")
-        layout.addWidget(header)
-
-        layout.addWidget(self._key_group())
-        layout.addWidget(self._paths_group())
-        layout.addWidget(self._environment_group())
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        row.addWidget(self._key_card(), 1)
+        row.addWidget(self._environment_card(), 1)
+        layout.addLayout(row)
+        layout.addWidget(self._paths_card())
+        layout.addWidget(self._methods_card())
+        layout.addStretch()
+        root.addWidget(scroll_area(body), 1)
 
         self.refresh()
 
-    def _key_group(self):
-        group = QGroupBox("Certificate signing key")
-        layout = QVBoxLayout(group)
-
-        self.key_status = QLabel()
-        self.key_status.setWordWrap(True)
-        self.key_status.setObjectName("status")
-        layout.addWidget(self.key_status)
-
-        row = QHBoxLayout()
-        generate = QPushButton("Generate keypair")
-        generate.clicked.connect(self.generate_keys)
-        refresh = QPushButton("Refresh")
-        refresh.setObjectName("small")
-        refresh.clicked.connect(self.refresh)
-        row.addWidget(generate)
-        row.addWidget(refresh)
-        row.addStretch()
-        layout.addLayout(row)
-
-        note = QLabel(
-            "The private key signs every certificate and cannot be regenerated. "
-            "Back it up and keep it secret. Replacing it makes previously issued "
-            "certificates impossible to verify."
+    def _key_card(self):
+        card = Card(
+            "Certificate signing key",
+            "Every certificate is signed with RSA-PSS. Distribute the public key "
+            "to anyone who needs to check your certificates.",
+            icon="key",
         )
-        note.setObjectName("note")
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        return group
+        self.key_notice = Notice()
+        card.add(self.key_notice)
+        self.key_rows = KeyValueList(key_width=90)
+        card.add(self.key_rows)
+        buttons = QHBoxLayout()
+        self.generate_btn = QPushButton("Generate keypair")
+        self.generate_btn.setObjectName("primary")
+        self.generate_btn.setIcon(theme.icon("key", theme.ON_ACCENT, 16))
+        self.generate_btn.clicked.connect(self.generate_keys)
+        open_keys = QPushButton("Open keys folder")
+        open_keys.setIcon(theme.icon("folder", theme.TEXT, 15))
+        open_keys.clicked.connect(lambda: _open_folder(key_store.DEFAULT_KEY_DIR))
+        buttons.addWidget(self.generate_btn)
+        buttons.addWidget(open_keys)
+        buttons.addStretch()
+        card.add(buttons)
+        card.add(label(
+            "The private key cannot be regenerated. Back it up off this machine. "
+            "Replacing it makes every certificate already issued unverifiable.",
+            "muted", wrap=True,
+        ))
+        card.body.addStretch()
+        return card
 
-    def _paths_group(self):
-        group = QGroupBox("Locations")
-        layout = QVBoxLayout(group)
+    def _environment_card(self):
+        card = Card("Environment", "What this process can reach right now.", icon="terminal")
+        self.environment = KeyValueList(key_width=100)
+        card.add(self.environment)
+        self.environment_notice = Notice()
+        card.add(self.environment_notice)
+        card.body.addStretch()
+        return card
 
-        self.paths_label = QLabel()
-        self.paths_label.setWordWrap(True)
-        self.paths_label.setObjectName("status")
-        layout.addWidget(self.paths_label)
+    def _paths_card(self):
+        card = Card("Locations", "Both folders are git-ignored: they name real media and people.", icon="folder")
+        private_path, public_path = key_store.key_paths()
+        for name, path, folder in (
+            ("Private key", private_path, os.path.dirname(private_path)),
+            ("Public key", public_path, os.path.dirname(public_path)),
+            ("Certificates", reports.REPORTS_DIR, reports.REPORTS_DIR),
+        ):
+            row = QHBoxLayout()
+            title = label(name, "kvKey")
+            title.setFixedWidth(100)
+            row.addWidget(title)
+            row.addWidget(label(path, "mono", selectable=True), 1)
+            button = QPushButton("Open")
+            button.setObjectName("ghost")
+            button.setIcon(theme.icon("external", theme.MUTED, 14))
+            button.clicked.connect(lambda _checked=False, f=folder: _open_folder(f))
+            row.addWidget(button)
+            card.add(row)
+        return card
 
-        button = QPushButton("Open certificates folder")
-        button.setObjectName("small")
-        button.clicked.connect(self.open_reports)
-        layout.addWidget(button, alignment=Qt.AlignLeft)
-        return group
-
-    def _environment_group(self):
-        group = QGroupBox("Environment and available methods")
-        layout = QVBoxLayout(group)
-        self.environment = QTextEdit()
-        self.environment.setReadOnly(True)
-        self.environment.setObjectName("result")
-        self.environment.setMinimumHeight(240)
-        layout.addWidget(self.environment)
-        return group
+    def _methods_card(self):
+        system = platform.system()
+        card = Card(
+            f"Methods available on {system}",
+            "Filtered by media type. Drive-level Purge commands are Linux-only.",
+            icon="shield-check",
+        )
+        for media in (MediaType.MAGNETIC, MediaType.FLASH, MediaType.UNKNOWN):
+            card.add(label(media.value, "groupLabel"))
+            for method in nist.methods_for(media, system):
+                row = QHBoxLayout()
+                row.setSpacing(10)
+                tag = chip(method.category.value.upper(), CATEGORY_TONES[method.category.value])
+                tag.setFixedWidth(62)
+                tag.setAlignment(Qt.AlignCenter)
+                row.addWidget(tag)
+                row.addWidget(label(method.label, "kvValue"), 1)
+                row.addWidget(label(method.reference, "muted"))
+                card.add(row)
+        if system != "Linux":
+            card.add(divider())
+            card.add(Notice(
+                "ATA Secure Erase, ATA/NVMe Sanitize and Cryptographic Erase need "
+                "Linux with hdparm and nvme-cli. Boot the ByteShift live ISO to use them.",
+                "info",
+            ))
+        return card
 
     def refresh(self):
-        private_path, public_path = key_store.key_paths()
         if key_store.keys_exist():
             try:
                 fingerprint = key_store.fingerprint(key_store.load_public_key())
-                self.key_status.setText(
-                    f"Key present.\nFingerprint (SHA-256): {fingerprint}"
-                )
+                self.key_notice.set("<b>Key present.</b> Certificates can be issued.", "success")
+                self.key_rows.set_rows([("Fingerprint", fingerprint, {"mono": True})])
             except Exception as exc:
-                self.key_status.setText(f"Key present but unreadable: {exc}")
+                self.key_notice.set(f"<b>Key present but unreadable:</b> {exc}", "danger")
+                self.key_rows.set_rows([])
+            self.generate_btn.setText("Replace keypair")
         else:
-            self.key_status.setText(
-                "No signing key found. Certificates cannot be issued until one "
-                "is generated."
+            self.key_notice.set(
+                "<b>No signing key.</b> Certificates cannot be issued until you generate one.",
+                "danger",
             )
+            self.key_rows.set_rows([])
+            self.generate_btn.setText("Generate keypair")
 
-        self.paths_label.setText(
-            f"Private key  : {private_path}\n"
-            f"Public key   : {public_path}\n"
-            f"Certificates : {reports.REPORTS_DIR}"
-        )
-
-        system = platform.system()
-        lines = [
-            f"Tool            : {nist.TOOL_IDENTIFIER}",
-            f"Platform        : {platform.platform()}",
-            f"Python          : {sys.version.split()[0]}",
-            f"Privileges      : {'elevated' if is_elevated() else 'NOT elevated'}",
-        ]
-
+        elevated = is_elevated()
         build = nist.read_build_info()
-        if build:
-            lines.append("")
-            lines.append("Live ISO build:")
-            for key in (
-                "iso_version", "build_date", "git_commit",
-                "distribution", "kernel", "hdparm", "nvme_cli",
-            ):
-                if build.get(key):
-                    lines.append(f"  {key:14s}: {build[key]}")
-
-        lines += [
-            "",
-            "Raw device sanitization requires Administrator (Windows) or root (Linux).",
-            "",
-            f"Methods available on {system}:",
+        rows = [
+            ("Tool", nist.TOOL_IDENTIFIER),
+            ("Platform", platform.platform()),
+            ("Python", sys.version.split()[0]),
+            ("Privileges", "ADMINISTRATOR" if elevated else "STANDARD USER", {"tone": "success" if elevated else "warning"}),
+            ("Live ISO", build.get("iso_version", "yes") if build else "No"),
         ]
-        for media in (MediaType.MAGNETIC, MediaType.FLASH, MediaType.UNKNOWN):
-            available = nist.methods_for(media, system)
-            lines.append("")
-            lines.append(f"  {media.value}:")
-            for method in available:
-                lines.append(f"    [{method.category.value}] {method.label}")
-                lines.append(f"        {method.reference}")
-            if not available:
-                lines.append("    (none)")
-
-        lines += [
-            "",
-            "Reference: NIST SP 800-88 Rev. 1, Guidelines for Media Sanitization.",
-            "  Section 2.5  - Clear, Purge and Destroy",
-            "  Section 4.7  - Verification methods",
-            "  Section 4.8  - Certificate of sanitization contents",
-            "  Appendix A   - Minimum sanitization recommendations by media type",
-        ]
-        self.environment.setPlainText("\n".join(lines))
+        self.environment.set_rows(rows)
+        if elevated:
+            self.environment_notice.set("Raw drive access is available.", "success")
+        else:
+            self.environment_notice.set(
+                "Files and folders work as-is. For whole drives, start ByteShift from "
+                "an <b>Administrator</b> terminal (Windows) or with <b>sudo</b> (Linux).",
+                "warning",
+            )
 
     def generate_keys(self):
         if key_store.keys_exist():
@@ -182,8 +184,8 @@ class SettingsPage(QWidget):
                 self,
                 "Key already exists",
                 "A signing key already exists.\n\nReplacing it will make every "
-                "certificate previously issued by this installation impossible "
-                "to verify.\n\nReplace it?",
+                "certificate previously issued by this installation impossible to "
+                "verify.\n\nReplace it?",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
@@ -199,17 +201,7 @@ class SettingsPage(QWidget):
         QMessageBox.information(
             self,
             "Keypair generated",
-            f"New signing key created.\n\nFingerprint:\n{fingerprint}\n\n"
-            "Back up the private key now.",
+            f"New signing key created.\n\nFingerprint:\n{fingerprint}\n\nBack up the private key now.",
         )
         self.refresh()
-
-    def open_reports(self):
-        path = reports.REPORTS_DIR
-        os.makedirs(path, exist_ok=True)
-        if platform.system() == "Windows":
-            os.startfile(path)
-        elif platform.system() == "Darwin":
-            subprocess.run(["open", path])
-        else:
-            subprocess.run(["xdg-open", path])
+        self.keys_changed.emit()

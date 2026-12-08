@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from src import keys as key_store
 from src import nist, reports
@@ -12,7 +12,18 @@ from src.device import is_elevated
 from src.nist import MediaType
 
 import theme
-from widgets import Card, KeyValueList, Notice, PageHeader, chip, divider, label, scroll_area
+from widgets import (
+    Card,
+    KeyValueList,
+    Notice,
+    PageHeader,
+    PassphraseDialog,
+    chip,
+    divider,
+    ensure_key_unlocked,
+    label,
+    scroll_area,
+)
 
 CATEGORY_TONES = {"Clear": "info", "Purge": "purge", "Destroy": "danger"}
 
@@ -64,13 +75,17 @@ class SettingsPage(QWidget):
         self.key_rows = KeyValueList(key_width=90)
         card.add(self.key_rows)
         buttons = QHBoxLayout()
+        self.lock_btn = QPushButton()
+        self.lock_btn.setObjectName("primary")
+        self.lock_btn.setIcon(theme.icon("lock", theme.ON_ACCENT, 16))
+        self.lock_btn.clicked.connect(self._toggle_lock)
         self.generate_btn = QPushButton("Generate keypair")
-        self.generate_btn.setObjectName("primary")
-        self.generate_btn.setIcon(theme.icon("key", theme.ON_ACCENT, 16))
+        self.generate_btn.setIcon(theme.icon("key", theme.TEXT, 16))
         self.generate_btn.clicked.connect(self.generate_keys)
         open_keys = QPushButton("Open keys folder")
         open_keys.setIcon(theme.icon("folder", theme.TEXT, 15))
         open_keys.clicked.connect(lambda: _open_folder(key_store.DEFAULT_KEY_DIR))
+        buttons.addWidget(self.lock_btn)
         buttons.addWidget(self.generate_btn)
         buttons.addWidget(open_keys)
         buttons.addStretch()
@@ -142,14 +157,47 @@ class SettingsPage(QWidget):
         return card
 
     def refresh(self):
+        self.lock_btn.setVisible(False)
         if key_store.keys_exist():
+            private_path = key_store.key_paths()[0]
             try:
                 fingerprint = key_store.fingerprint(key_store.load_public_key())
-                self.key_notice.set("<b>Key present.</b> Certificates can be issued.", "success")
-                self.key_rows.set_rows([("Fingerprint", fingerprint, {"mono": True})])
+                protected = key_store.is_protected(private_path)
             except Exception as exc:
                 self.key_notice.set(f"<b>Key present but unreadable:</b> {exc}", "danger")
                 self.key_rows.set_rows([])
+                return
+            groups = fingerprint.split(":")
+            half = len(groups) // 2
+            rows = [("Fingerprint", ":".join(groups[:half]) + ":\n" + ":".join(groups[half:]), {"mono": True})]
+            if not protected:
+                rows.append(("Protection", "NONE", {"tone": "danger"}))
+                self.key_notice.set(
+                    "<b>The private key is not passphrase-protected.</b> Anyone who copies "
+                    f"{os.path.basename(private_path)} can sign certificates in your name. "
+                    "Replace it with a protected key before casework.",
+                    "danger",
+                )
+            elif key_store.is_unlocked():
+                rows.append(("Protection", "PASSPHRASE  ·  UNLOCKED", {"tone": "success"}))
+                self.key_notice.set(
+                    "<b>Unlocked for this session.</b> Lock it when you step away; the "
+                    "passphrase will be asked again before the next job.",
+                    "success",
+                )
+                self.lock_btn.setText("Lock now")
+                self.lock_btn.setVisible(True)
+            else:
+                rows.append(("Protection", "PASSPHRASE  ·  LOCKED", {"tone": "accent"}))
+                self.key_notice.set(
+                    "<b>Protected and locked.</b> A copied key file is useless without the "
+                    "passphrase. You will be asked for it before the next job.",
+                    "info",
+                )
+                self.lock_btn.setText("Unlock")
+                self.lock_btn.setVisible(True)
+            rows.append(("Algorithm", f"RSA-PSS / SHA-256, {key_store.KDF_ROUNDS:,} KDF rounds" if protected else "RSA-PSS / SHA-256"))
+            self.key_rows.set_rows(rows)
             self.generate_btn.setText("Replace keypair")
         else:
             self.key_notice.set(
@@ -192,16 +240,44 @@ class SettingsPage(QWidget):
             if reply != QMessageBox.Yes:
                 return
 
+        dialog = PassphraseDialog(
+            self,
+            "Protect the new key",
+            "Choose a passphrase for the private key. Without it, a copied key file "
+            "cannot sign anything. <b>It cannot be recovered if forgotten.</b>",
+            confirm=True,
+            min_length=key_store.MIN_PASSPHRASE_LENGTH,
+        )
+        if dialog.exec() != PassphraseDialog.Accepted:
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            _private, _public, fingerprint = key_store.generate_keypair(force=True)
+            _private, _public, fingerprint = key_store.generate_keypair(
+                force=True, passphrase=dialog.passphrase()
+            )
+            key_store.unlock(dialog.passphrase())
         except Exception as exc:
             QMessageBox.critical(self, "Key generation failed", str(exc))
             return
+        finally:
+            QApplication.restoreOverrideCursor()
 
         QMessageBox.information(
             self,
             "Keypair generated",
-            f"New signing key created.\n\nFingerprint:\n{fingerprint}\n\nBack up the private key now.",
+            f"New protected signing key created.\n\nFingerprint:\n{fingerprint}\n\n"
+            "Back up the keys folder off this machine now.",
         )
+        self._changed()
+
+    def _toggle_lock(self):
+        if key_store.is_unlocked():
+            key_store.lock()
+        else:
+            ensure_key_unlocked(self)
+        self._changed()
+
+    def _changed(self):
         self.refresh()
         self.keys_changed.emit()

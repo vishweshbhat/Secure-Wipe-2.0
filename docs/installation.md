@@ -61,8 +61,16 @@ Required once before the first job. No key ships with the repository.
 python tools/generate_keys.py
 ```
 
-Writes `keys/private.pem` and `keys/public.pem` and prints the public key
-fingerprint.
+Prompts for a passphrase (at least 12 characters; several unrelated words work
+well), then writes `keys/private.pem` and `keys/public.pem` and prints the
+public key fingerprint.
+
+The private key is encrypted with that passphrase: standard encrypted PKCS#8,
+AES-256-CBC, key derived with PBKDF2-HMAC-SHA256 at 600,000 iterations. A
+copied key file cannot sign anything without the passphrase, and each guess
+costs an attacker 600,000 hash rounds. The passphrase is never stored; the
+interface asks for it once per session, before the first job, and keeps the
+unlocked key in memory only. **It cannot be recovered if forgotten.**
 
 Options:
 
@@ -70,7 +78,7 @@ Options:
 |---|---|
 | `--key-dir DIR` | Write elsewhere (default `keys/`) |
 | `--key-size {2048,3072,4096}` | Default 4096 |
-| `--passphrase` | Prompt for a passphrase to encrypt the private key at rest |
+| `--no-passphrase` | Store the private key unencrypted. Anyone who copies it can sign as you |
 | `--force` | Replace an existing key — **invalidates certificates already issued** |
 
 **Back up the private key immediately.** It cannot be regenerated. Replacing it

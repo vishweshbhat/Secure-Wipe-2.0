@@ -108,8 +108,21 @@ Generate the lab signing key once:
 /opt/byteshift/.venv/bin/python /opt/byteshift/tools/generate_keys.py
 ```
 
+It asks for a passphrase and stores the private key encrypted with it, so the
+persistence partition never holds a usable key: whoever copies the stick gets
+an encrypted file that cannot sign anything without the passphrase. ByteShift
+asks for the passphrase once per boot, before the first job.
+
+A key generated elsewhere can be copied into the persistence partition's
+`byteshift/keys/` directory instead; copy `private.pem` and `public.pem`
+together.
+
 Then **back the private key up somewhere off the stick**. If the stick is lost
 or the key is replaced, every certificate it signed becomes unverifiable.
+
+> The persistence partition itself is not encrypted. Issued certificates and the
+> register in `byteshift/reports` are signed, so they cannot be altered without
+> detection, but anyone holding the stick can read them.
 
 ---
 

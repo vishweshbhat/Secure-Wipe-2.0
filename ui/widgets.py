@@ -467,3 +467,98 @@ class ConfirmDialog(QDialog):
     def ask(cls, parent, target, method, phrase):
         dialog = cls(parent, target, method, phrase)
         return dialog.exec() == QDialog.Accepted and dialog.input.text().strip() == phrase
+
+
+class PassphraseDialog(QDialog):
+    """Asks for the signing-key passphrase, or a new one twice when creating."""
+
+    def __init__(self, parent, title, message, confirm=False, min_length=0):
+        super().__init__(parent)
+        self.confirm_mode = confirm
+        self.min_length = min_length
+        self.setWindowTitle(title)
+        self.setModal(True)
+        self.setMinimumWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 20)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        head.addWidget(icon_label("lock", theme.ACCENT, 20, box=36, object_name="tileIcon"), 0, Qt.AlignTop)
+        text = QVBoxLayout()
+        text.addWidget(label(title, "cardTitle"))
+        message_label = label(message, "muted", wrap=True)
+        message_label.setTextFormat(Qt.RichText)
+        text.addWidget(message_label)
+        head.addLayout(text, 1)
+        layout.addLayout(head)
+
+        layout.addWidget(label("PASSPHRASE", "fieldLabel"))
+        self.first = QLineEdit()
+        self.first.setEchoMode(QLineEdit.Password)
+        self.first.textChanged.connect(self._check)
+        layout.addWidget(self.first)
+        self.second = QLineEdit()
+        self.second.setEchoMode(QLineEdit.Password)
+        self.second.textChanged.connect(self._check)
+        if confirm:
+            layout.addWidget(label("CONFIRM PASSPHRASE", "fieldLabel"))
+            layout.addWidget(self.second)
+
+        self.error = label("", "muted", wrap=True)
+        layout.addWidget(self.error)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        self.ok = QPushButton("Create key" if confirm else "Unlock")
+        self.ok.setObjectName("primary")
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.ok)
+        layout.addLayout(buttons)
+        self._check()
+
+    def _check(self):
+        text = self.first.text()
+        problem = ""
+        if self.confirm_mode:
+            if len(text) < self.min_length:
+                problem = f"Use at least {self.min_length} characters. Several unrelated words work well."
+            elif self.second.text() != text:
+                problem = "The two passphrases do not match yet."
+        self.error.setText(problem)
+        self.ok.setEnabled(bool(text) and not problem)
+
+    def show_error(self, message):
+        self.error.setText(message)
+        self.first.selectAll()
+        self.first.setFocus()
+
+    def passphrase(self):
+        return self.first.text()
+
+
+def ensure_key_unlocked(parent):
+    """Prompt until the signing key is unlocked for this session, or cancelled."""
+    from src import keys as key_store
+
+    if key_store.is_unlocked():
+        return True
+    dialog = PassphraseDialog(
+        parent,
+        "Unlock signing key",
+        "The certificate signing key is protected. Enter its passphrase to sign "
+        "certificates for the rest of this session. It is kept in memory only.",
+    )
+    while dialog.exec() == QDialog.Accepted:
+        try:
+            key_store.unlock(dialog.passphrase())
+            return True
+        except ValueError:
+            dialog.show_error("Wrong passphrase. Try again.")
+    return False

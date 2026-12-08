@@ -94,6 +94,31 @@ def test_file_simulation_issues_certificate_and_keeps_file(window, sandbox):
     assert os.path.exists(page.last_pdf)
 
 
+def test_protected_key_is_unlocked_before_a_job(window, sandbox, monkeypatch, tmp_path):
+    import widgets
+    from src import keys as key_store
+
+    key_dir = str(tmp_path / "protected-keys")
+    key_store.generate_keypair(key_dir=key_dir, key_size=2048, passphrase="correct horse battery staple")
+    monkeypatch.setattr(key_store, "DEFAULT_KEY_DIR", key_dir)
+    key_store.lock()
+
+    answers = iter(["wrong passphrase", "correct horse battery staple"])
+    monkeypatch.setattr(widgets.PassphraseDialog, "exec", lambda self: widgets.QDialog.Accepted)
+    monkeypatch.setattr(widgets.PassphraseDialog, "passphrase", lambda self: next(answers))
+
+    page = window.home_page
+    target = sandbox / "evidence.bin"
+    target.write_bytes(os.urandom(50_000))
+    page.target_group.select("file")
+    page.path_edit.setText(str(target))
+    page.run_sanitization()
+    _wait_for(page)
+    assert key_store.is_unlocked()
+    assert page.verdict.title.text() == "Simulation passed"
+    key_store.lock()
+
+
 def test_live_file_wipe_requires_confirmation(window, sandbox, monkeypatch):
     import widgets
 

@@ -140,7 +140,7 @@ def build_certificate(
 
 def sign_certificate(certificate, private_key_path=None, passphrase=None):
     """Wrap a certificate in a signature envelope."""
-    private_key = key_store.load_private_key(private_key_path, passphrase=passphrase)
+    private_key = key_store.signing_key(private_key_path, passphrase=passphrase)
     signature = key_store.sign_data(private_key, _canonical(certificate))
     return {
         "certificate": certificate,

@@ -2,6 +2,9 @@
 
     python tools/generate_keys.py
     python tools/generate_keys.py --key-dir D:\\keys --key-size 3072
+
+The private key is protected with a passphrase by default. Anyone who copies
+an unprotected key file can sign certificates in your name.
 """
 
 import argparse
@@ -11,7 +14,30 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from src.keys import DEFAULT_KEY_DIR, DEFAULT_KEY_SIZE, generate_keypair
+from src.keys import (
+    DEFAULT_KEY_DIR,
+    DEFAULT_KEY_SIZE,
+    KDF_ROUNDS,
+    MIN_PASSPHRASE_LENGTH,
+    generate_keypair,
+)
+
+
+def _read_passphrase():
+    print(
+        f"Choose a passphrase of at least {MIN_PASSPHRASE_LENGTH} characters. "
+        "Several unrelated words work well.\nIt cannot be recovered if forgotten."
+    )
+    for _attempt in range(3):
+        passphrase = getpass.getpass("Passphrase for the private key: ")
+        if len(passphrase) < MIN_PASSPHRASE_LENGTH:
+            print(f"Too short: use at least {MIN_PASSPHRASE_LENGTH} characters.", file=sys.stderr)
+            continue
+        if passphrase != getpass.getpass("Confirm passphrase: "):
+            print("Passphrases did not match. Try again.", file=sys.stderr)
+            continue
+        return passphrase
+    return None
 
 
 def main():
@@ -19,9 +45,9 @@ def main():
     parser.add_argument("--key-dir", default=DEFAULT_KEY_DIR)
     parser.add_argument("--key-size", type=int, default=DEFAULT_KEY_SIZE, choices=[2048, 3072, 4096])
     parser.add_argument(
-        "--passphrase",
+        "--no-passphrase",
         action="store_true",
-        help="prompt for a passphrase to encrypt the private key at rest",
+        help="store the private key unencrypted (anyone who copies it can sign as you)",
     )
     parser.add_argument(
         "--force",
@@ -31,14 +57,13 @@ def main():
     args = parser.parse_args()
 
     passphrase = None
-    if args.passphrase:
-        passphrase = getpass.getpass("Passphrase for the private key: ")
-        if passphrase != getpass.getpass("Confirm passphrase: "):
-            print("Passphrases did not match.", file=sys.stderr)
+    if not args.no_passphrase:
+        passphrase = _read_passphrase()
+        if passphrase is None:
+            print("No key was created.", file=sys.stderr)
             return 1
-        if not passphrase:
-            passphrase = None
 
+    print("Generating the keypair...")
     try:
         private_path, public_path, fingerprint = generate_keypair(
             key_dir=args.key_dir,
@@ -51,16 +76,18 @@ def main():
         print("Re-run with --force only if you intend to retire the old key.", file=sys.stderr)
         return 1
 
+    print()
     print(f"Private key : {private_path}")
     print(f"Public key  : {public_path}")
     print(f"Fingerprint : {fingerprint}")
     print()
+    if passphrase:
+        print(f"Protection  : encrypted PKCS#8, AES-256-CBC, PBKDF2-SHA256 x {KDF_ROUNDS:,}")
+    else:
+        print("Protection  : NONE - anyone who copies the private key can sign as you.")
+    print()
     print("Distribute the PUBLIC key to anyone who needs to verify certificates.")
-    print("Keep the private key secret and backed up; it cannot be regenerated.")
-    if os.name == "nt":
-        print()
-        print("On Windows, restrict access to the private key with:")
-        print(f'  icacls "{private_path}" /inheritance:r /grant:r "%USERNAME%:R"')
+    print("Back up the private key off this machine; it cannot be regenerated.")
     return 0
 
 

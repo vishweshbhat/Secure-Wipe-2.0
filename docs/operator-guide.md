@@ -12,6 +12,8 @@ Running a sanitization job end to end.
    python tools/generate_keys.py
    ```
 
+   Choose a passphrase of at least 12 characters when prompted; the private key
+   is stored encrypted with it, and ByteShift asks for it once per session.
    Back up `keys/private.pem` somewhere off the machine. It cannot be
    regenerated, and replacing it makes every certificate already issued
    unverifiable.

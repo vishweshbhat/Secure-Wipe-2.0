@@ -110,10 +110,17 @@ class Sidebar(QFrame):
             chip("ADMIN" if elevated else "STANDARD", "success" if elevated else "warning")
         )
 
-        has_key = key_store.keys_exist()
+        if not key_store.keys_exist():
+            state, tone = "MISSING", "danger"
+        elif not key_store.is_protected():
+            state, tone = "UNPROTECTED", "danger"
+        elif key_store.is_unlocked():
+            state, tone = "UNLOCKED", "success"
+        else:
+            state, tone = "LOCKED", "accent"
         self.key_row.addWidget(label("Signing key", "statusText"))
         self.key_row.addStretch()
-        self.key_row.addWidget(chip("READY" if has_key else "MISSING", "success" if has_key else "danger"))
+        self.key_row.addWidget(chip(state, tone))
 
         live = " (live ISO)" if nist.BUILD_INFO else ""
         self.platform_label.setText(f"{platform.system()} {platform.release()}{live}")

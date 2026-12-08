@@ -23,6 +23,22 @@ so pen drives were stuck at *Unknown* and their certificates omitted the Table
 A-8 flash caveat. The operator's choice now applies whenever the drive itself
 reports nothing (`sanitize_device(media_type=...)`); a reported type still wins.
 
+### Security
+
+- **The signing key is passphrase-protected by default.** Previously the
+  private key was written unencrypted unless `--passphrase` was given, so
+  anyone who copied the key file (for example from the live stick's persistence
+  partition) could sign certificates in the lab's name. It is now standard
+  encrypted PKCS#8 with PBKDF2-HMAC-SHA256 at 600,000 iterations and
+  AES-256-CBC. The library's own encrypted PEM was not used: it fixes PBKDF2 at
+  2,048 iterations, and PKCS#12 adds a 2,048-iteration password MAC, either of
+  which makes offline guessing about 300 times cheaper. `--no-passphrase` opts
+  out.
+- The interface asks for the passphrase once per session, before the first
+  job, and keeps the unlocked key in memory only. Settings shows whether the
+  key is protected and locked, with Unlock and Lock now buttons; generating a
+  key from Settings requires a passphrase.
+
 ### Added
 
 - **Dismount volumes** for a selected non-system drive (`mountvol /p` on

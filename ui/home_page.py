@@ -38,6 +38,7 @@ from widgets import (
     Worker,
     chip,
     divider,
+    ensure_key_unlocked,
     label,
     repolish,
     scroll_area,
@@ -745,6 +746,9 @@ class HomePage(QWidget):
                 "No signing key was found, so no certificate can be issued.\n\n"
                 "Open Settings and press Generate keypair.",
             )
+            return
+        if not ensure_key_unlocked(self):
+            self.status_label.setText("Cancelled. The signing key is still locked.")
             return
 
         try:

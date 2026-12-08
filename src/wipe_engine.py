@@ -9,6 +9,7 @@ Nothing is unlinked or released before verification has run.
 import datetime
 import os
 import platform
+import time
 from dataclasses import dataclass, field
 
 from src import drive_commands, nist, verify as verify_mod, wipe_utils
@@ -525,10 +526,16 @@ def _overwrite_device(outcome, device, method_key, verification_type, progress):
     try:
         if progress:
             progress(0.72, f"{verification_type.value} verification")
+        verify_started = time.monotonic()
 
         def verify_progress(done, total):
-            if progress:
-                progress(0.72 + 0.28 * (done / total if total else 1), "Verifying")
+            if not progress:
+                return
+            if verification_type is VerificationType.FULL:
+                label = wipe_utils.rate_label("Verifying: reading every byte back", done, verify_started)
+            else:
+                label = f"Verifying: sample {done:,} of {total:,}"
+            progress(0.72 + 0.28 * (done / total if total else 1), label)
 
         with open(device.path, "rb", buffering=0) as handle:
             if verification_type is VerificationType.FULL:

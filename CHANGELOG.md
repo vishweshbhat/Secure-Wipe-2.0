@@ -41,6 +41,16 @@ reports nothing (`sanitize_device(media_type=...)`); a reported type still wins.
 
 ### Added
 
+- **Long-job feedback.** Progress shows write and read-back speed in MB/s,
+  elapsed time, and an estimate of the time left based on the last minute.
+- **Windows stays awake while a job runs**, and closing the window mid-job asks
+  first, because closing leaves a drive partly overwritten with no certificate.
+- **Certificate details fold away** once filled in, with a one-line summary.
+- The register shows "Not run (simulation)" instead of "None: Failed" for a
+  simulation's verification.
+- README screenshots in `docs/images/`.
+- The live image was built for the first time (2026-12-08, commit `8f4c587`)
+  and written to a stick; not yet booted.
 - **Dismount volumes** for a selected non-system drive (`mountvol /p` on
   Windows, `umount` on Linux). Erases nothing; refuses the system disk and the
   disk ByteShift runs from.

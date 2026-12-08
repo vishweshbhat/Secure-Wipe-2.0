@@ -352,12 +352,16 @@ class VerifyPage(QWidget):
                 result, color = "Success", theme.SUCCESS
             else:
                 result, color = record.get("result") or "Failed", theme.DANGER
+            if record.get("dry_run"):
+                verification = "Not run (simulation)"
+            else:
+                verification = f"{record.get('verification_method', '-')}: {record.get('verification_result', '-')}"
             values = (
                 _to_local(record.get("completed_at")),
                 record.get("certificate_id", "-"),
                 record.get("target", "-"),
                 f"{record.get('sanitization_description', '-')} · {record.get('method_used', '-')}",
-                f"{record.get('verification_method', '-')}: {record.get('verification_result', '-')}",
+                verification,
                 result,
             )
             for column, value in enumerate(values):

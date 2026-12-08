@@ -1,5 +1,8 @@
 """Reusable building blocks for the ByteShift interface."""
 
+import ctypes
+import sys
+
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -35,6 +38,19 @@ class Worker(QThread):
             self.completed.emit(self.job(self.progressed.emit))
         except Exception as exc:
             self.failed.emit(str(exc) or type(exc).__name__)
+
+
+def keep_system_awake(enabled):
+    """Stop Windows from sleeping while a job runs; the screen may still turn off.
+
+    The live image disables suspend itself, so this is Windows-only. Closing a
+    laptop lid can still force sleep regardless.
+    """
+    if sys.platform != "win32":
+        return
+    es_continuous, es_system_required = 0x80000000, 0x00000001
+    flags = es_continuous | (es_system_required if enabled else 0)
+    ctypes.windll.kernel32.SetThreadExecutionState(flags)
 
 
 def repolish(widget):

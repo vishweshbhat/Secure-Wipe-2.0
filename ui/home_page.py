@@ -1,5 +1,7 @@
 import os
 import platform
+import time
+from collections import deque
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -39,6 +41,7 @@ from widgets import (
     chip,
     divider,
     ensure_key_unlocked,
+    keep_system_awake,
     label,
     repolish,
     scroll_area,
@@ -69,6 +72,13 @@ MEDIA_TONES = {
     MediaType.HYBRID: "purge",
     MediaType.UNKNOWN: "warning",
 }
+
+
+def _duration(seconds):
+    seconds = int(max(0, seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
 def _blocked_reason(device):
@@ -483,15 +493,28 @@ class HomePage(QWidget):
     # --- step 3: certificate ------------------------------------------------
 
     def _certificate_card(self):
+        self.cert_toggle = QPushButton()
+        self.cert_toggle.setObjectName("ghost")
+        self.cert_toggle.setCursor(Qt.PointingHandCursor)
+        self.cert_toggle.clicked.connect(lambda: self._show_certificate_fields(not self.cert_box.isVisible()))
         card = Card(
             "Certificate details",
             "Recorded on the signed certificate (NIST SP 800-88 Section 4.8). Blank "
             "fields print as a dash.",
             step=3,
+            trailing=self.cert_toggle,
         )
+        self.cert_summary = label("", "muted", wrap=True)
+        card.add(self.cert_summary)
+        self.cert_box = QWidget()
+        box = QVBoxLayout(self.cert_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(12)
+        card.add(self.cert_box)
+
         self.fields = {}
         for title, fields in (("Operator", OPERATOR_FIELDS), ("Media", MEDIA_FIELDS)):
-            card.add(label(title, "groupLabel"))
+            box.addWidget(label(title, "groupLabel"))
             grid = QGridLayout()
             grid.setHorizontalSpacing(14)
             grid.setVerticalSpacing(12)
@@ -505,22 +528,41 @@ class HomePage(QWidget):
                 grid.addLayout(cell, index // 2, index % 2)
             grid.setColumnStretch(0, 1)
             grid.setColumnStretch(1, 1)
-            card.add(grid)
+            box.addLayout(grid)
 
         notes = QVBoxLayout()
         notes.setSpacing(6)
         notes.addWidget(label("NOTES", "fieldLabel"))
         self.fields["notes"] = QLineEdit()
         notes.addWidget(self.fields["notes"])
-        card.add(notes)
+        box.addLayout(notes)
 
         self.remember_box = QCheckBox("Remember operator details on this computer")
         self.remember_box.setChecked(self.settings.value("remember_operator", True, type=bool))
-        card.add(self.remember_box)
+        box.addWidget(self.remember_box)
         if self.remember_box.isChecked():
             for key, _caption in OPERATOR_FIELDS:
                 self.fields[key].setText(self.settings.value(f"operator/{key}", "", type=str))
+        for edit in self.fields.values():
+            edit.textChanged.connect(self._update_certificate_summary)
+        self._show_certificate_fields(not self.fields["operator_name"].text().strip())
         return card
+
+    def _show_certificate_fields(self, visible):
+        self.cert_box.setVisible(visible)
+        self.cert_summary.setVisible(not visible)
+        self.cert_toggle.setText("Hide" if visible else "Edit")
+        self._update_certificate_summary()
+
+    def _update_certificate_summary(self):
+        get = lambda key: self.fields[key].text().strip()
+        parts = [p for p in (get("operator_name"), get("operator_title"), get("operator_org")) if p]
+        text = "Operator: " + (", ".join(parts) if parts else "not set")
+        if get("property_number"):
+            text += f"   ·   Asset {get('property_number')}"
+        if get("media_source"):
+            text += f"   ·   Source {get('media_source')}"
+        self.cert_summary.setText(text)
 
     def _save_operator(self):
         remember = self.remember_box.isChecked()
@@ -570,6 +612,9 @@ class HomePage(QWidget):
         self.progress.setRange(0, 1000)
         self.progress.setVisible(False)
         progress_layout.addWidget(self.progress)
+        self.timing_label = label("", "faint")
+        self.timing_label.setVisible(False)
+        progress_layout.addWidget(self.timing_label)
         layout.addWidget(self.progress_box)
 
         self.result_box = QWidget()
@@ -779,13 +824,19 @@ class HomePage(QWidget):
         self.mode.setEnabled(not running)
         self.run_btn.setEnabled(not running)
         self.progress.setVisible(running)
+        keep_system_awake(running)
         if running:
             self.run_btn.setText("  Working...")
+            self._started = time.monotonic()
+            self._samples = deque([(self._started, 0.0)])
+            self.timing_label.setText("Elapsed 0:00")
+            self.timing_label.setVisible(True)
 
     def _on_finished(self):
         self.worker = None
         self._set_running(False)
         self.percent_label.setText("")
+        self.timing_label.setText(f"Took {_duration(time.monotonic() - self._started)}")
         self._refresh_mode()
 
     def _on_progress(self, fraction, message):
@@ -793,6 +844,20 @@ class HomePage(QWidget):
         self.progress.setValue(int(fraction * 1000))
         self.percent_label.setText(f"{fraction * 100:.0f}%")
         self.status_label.setText(message)
+
+        now = time.monotonic()
+        self._samples.append((now, fraction))
+        # Estimate from the last minute only: writing and verifying run at
+        # different speeds, so the whole-job average would mislead.
+        while len(self._samples) > 2 and now - self._samples[0][0] > 60:
+            self._samples.popleft()
+        elapsed = now - self._started
+        text = f"Elapsed {_duration(elapsed)}"
+        then, earlier = self._samples[0]
+        if elapsed >= 10 and fraction - earlier > 0.001:
+            remaining = (1.0 - fraction) * (now - then) / (fraction - earlier)
+            text += f"   ·   about {_duration(remaining)} left"
+        self.timing_label.setText(text)
 
     def _on_failed(self, message):
         self.status_label.setText("Failed.")

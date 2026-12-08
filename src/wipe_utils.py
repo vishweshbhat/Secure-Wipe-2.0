@@ -6,8 +6,17 @@ before the target is released or unlinked.
 """
 
 import os
+import time
 
 WRITE_CHUNK = 4 * 1024 * 1024
+
+
+def rate_label(label, done_bytes, started):
+    """Append the throughput since `started` to a progress label."""
+    elapsed = time.monotonic() - started
+    if elapsed < 1 or done_bytes <= 0:
+        return label
+    return f"{label}  ·  {done_bytes / elapsed / 1e6:.1f} MB/s"
 
 
 def _chunk_buffer(tile):
@@ -43,10 +52,12 @@ def overwrite_file(path, plan, progress=None):
 
     with open(path, "r+b") as handle:
         for index, (label, tile) in enumerate(plan.passes):
-            def pass_progress(fraction, index=index, label=label):
+            started = time.monotonic()
+
+            def pass_progress(fraction, index=index, label=label, started=started):
                 if progress:
                     span = 1.0 / len(plan.passes)
-                    progress(index * span + fraction * span, label)
+                    progress(index * span + fraction * span, rate_label(label, fraction * length, started))
 
             total += overwrite_stream(handle, length, tile, pass_progress)
             applied.append(label)
@@ -65,10 +76,12 @@ def overwrite_device(path, plan, length=None, progress=None):
             length = handle.tell()
 
         for index, (label, tile) in enumerate(plan.passes):
-            def pass_progress(fraction, index=index, label=label):
+            started = time.monotonic()
+
+            def pass_progress(fraction, index=index, label=label, started=started):
                 if progress:
                     span = 1.0 / len(plan.passes)
-                    progress(index * span + fraction * span, label)
+                    progress(index * span + fraction * span, rate_label(label, fraction * length, started))
 
             total += overwrite_stream(handle, length, tile, pass_progress)
             applied.append(label)

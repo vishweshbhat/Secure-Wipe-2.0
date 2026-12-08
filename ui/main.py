@@ -4,7 +4,14 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QStackedWidget, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QMainWindow,
+    QMessageBox,
+    QStackedWidget,
+    QWidget,
+)
 
 from src.nist import STANDARD, TOOL_IDENTIFIER
 
@@ -43,6 +50,26 @@ class MainWindow(QMainWindow):
 
         self.sidebar.page_selected.connect(self.show_page)
         self.settings_page.keys_changed.connect(self.sidebar.refresh_status)
+
+    def closeEvent(self, event):
+        if self.home_page.worker is None and self.verify_page.worker is None:
+            event.accept()
+            return
+        reply = QMessageBox.warning(
+            self,
+            "A job is still running",
+            "Closing now stops it part-way. A drive being wiped is left partly "
+            "overwritten, nothing is verified, and no certificate is issued.\n\n"
+            "Close ByteShift anyway?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if reply != QMessageBox.Yes:
+            event.ignore()
+            return
+        # The worker thread is mid-write and cannot be cancelled cleanly; end
+        # the process rather than let Qt abort on a running QThread.
+        os._exit(1)
 
     def show_page(self, index):
         if index == 1:

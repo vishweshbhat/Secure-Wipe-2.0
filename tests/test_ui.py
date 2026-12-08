@@ -119,6 +119,61 @@ def test_protected_key_is_unlocked_before_a_job(window, sandbox, monkeypatch, tm
     key_store.lock()
 
 
+def test_job_keeps_system_awake_and_reports_timing(window, sandbox, monkeypatch):
+    import home_page
+
+    calls = []
+    monkeypatch.setattr(home_page, "keep_system_awake", calls.append)
+    page = window.home_page
+    target = sandbox / "evidence.bin"
+    target.write_bytes(os.urandom(50_000))
+    page.target_group.select("file")
+    page.path_edit.setText(str(target))
+    page.run_sanitization()
+    _wait_for(page)
+    assert calls == [True, False]
+    assert page.timing_label.text().startswith("Took ")
+
+
+def test_progress_shows_elapsed_and_time_left(window, monkeypatch):
+    import home_page
+
+    page = window.home_page
+    clock = [1000.0]
+    monkeypatch.setattr(home_page.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(home_page, "keep_system_awake", lambda enabled: None)
+    page._set_running(True)
+    clock[0] += 30
+    page._on_progress(0.25, "Pass 1 of 1: zeros  ·  40.0 MB/s")
+    assert page.timing_label.text() == "Elapsed 0:30   ·   about 1:30 left"
+    assert "MB/s" in page.status_label.text()
+    page._set_running(False)
+
+
+def test_closing_mid_job_asks_first(window, monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+    import main
+
+    window.home_page.worker = object()
+    monkeypatch.setattr(main.QMessageBox, "warning", lambda *a, **k: main.QMessageBox.No)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert not event.isAccepted()
+    window.home_page.worker = None
+
+
+def test_certificate_details_fold_away(window):
+    page = window.home_page
+    page._show_certificate_fields(True)
+    page.fields["operator_name"].setText("A. Examiner")
+    page.fields["property_number"].setText("ASSET-0042")
+    page._show_certificate_fields(False)
+    assert not page.cert_box.isVisibleTo(page)
+    assert page.cert_toggle.text() == "Edit"
+    assert "A. Examiner" in page.cert_summary.text()
+    assert "ASSET-0042" in page.cert_summary.text()
+
+
 def test_live_file_wipe_requires_confirmation(window, sandbox, monkeypatch):
     import widgets
 

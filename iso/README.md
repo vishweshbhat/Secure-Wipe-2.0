@@ -6,10 +6,16 @@ evidentiary work: it can sanitize a machine's internal system disk, and it can
 reset HPA/DCO and issue drive-level Purge commands, none of which are possible
 from a running Windows install.
 
-> **Not yet built or booted.** These scripts have been syntax-checked and the
-> configuration reviewed, but no ISO has been produced from them in this
-> repository — there is no Linux build host here. Treat the first build as
-> commissioning work and follow the checklist at the end.
+> **Built, not yet booted.** The first image was built on 2026-12-08 from
+> commit `8f4c587` (Debian 12.15, kernel 6.1.0-57, 894 MB) under WSL2 with
+> Debian's own `live-build` 1:20230502, and written to a USB stick with a
+> persistence partition. The application passed its import self-test inside the
+> image, and the UEFI bootloader is the Microsoft-signed shim. It has not been
+> booted yet: treat the first boot as commissioning work and follow the
+> checklist at the end.
+>
+> Ubuntu's own `live-build` package is an older fork that cannot build Debian
+> bookworm; install Debian's package on an Ubuntu or WSL host.
 
 ---
 
@@ -194,10 +200,13 @@ assessor will accept.
 
 ## Known gaps
 
-- **Untested.** No ISO has been built or booted from this configuration here.
+- **Not yet booted.** The image has been built but not booted on hardware.
 - **amd64 only** by default. ARM would need a different bootloader path.
-- **No Secure Boot signing.** Machines with Secure Boot enforced will refuse to
-  boot the image; disable it in firmware, or sign the bootloader yourself.
+- **Secure Boot** uses Debian's Microsoft-signed shim, which needs the firmware
+  to trust the Microsoft third-party UEFI CA. Some machines disable that by
+  default; allow it in firmware, or turn Secure Boot off.
+- **The fail-safe boot entry does not enable persistence**, so the signing key
+  is not loaded in that mode.
 - **The drive commands remain unvalidated** against physical hardware — the live
   image makes them *reachable*, it does not make them *proven*. See the
   Limitations section of the main README.

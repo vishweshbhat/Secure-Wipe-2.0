@@ -83,7 +83,35 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
 
 
+def _selftest():
+    """Headless smoke test of a packaged build: exercise the heavy libraries
+    (cryptography, reportlab) end to end without opening a window.
+
+    Run the executable with --selftest; prints a line and exits 0 on success.
+    """
+    import tempfile
+
+    from src import keys as key_store
+    from src import nist, reports, wipe_engine
+
+    with tempfile.TemporaryDirectory() as work:
+        key_store.DEFAULT_KEY_DIR = os.path.join(work, "keys")
+        reports.REPORTS_DIR = os.path.join(work, "reports")
+        key_store.generate_keypair(key_size=2048)
+        target = os.path.join(work, "scratch.bin")
+        with open(target, "wb") as handle:
+            handle.write(os.urandom(4096))
+        outcome = wipe_engine.sanitize_file(target, dry_run=True)
+        json_path, pdf_path, _doc = reports.generate_certificate(outcome)
+        valid = reports.verify_certificate(json_path)[0]
+        ok = valid and os.path.getsize(pdf_path) > 0 and len(nist.METHODS) == 8
+    print(f"selftest: {'PASS' if ok else 'FAIL'} - {nist.TOOL_IDENTIFIER}, cert signed={valid}")
+    return 0 if ok else 1
+
+
 def main():
+    if "--selftest" in sys.argv:
+        return _selftest()
     app = QApplication(sys.argv)
     app.setApplicationName("ByteShift")
     app.setOrganizationName("ByteShift")

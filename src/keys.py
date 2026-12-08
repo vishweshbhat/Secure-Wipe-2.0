@@ -26,7 +26,8 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.exceptions import InvalidSignature
 
-BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+from src.paths import BASE_DIR
+
 DEFAULT_KEY_DIR = os.path.join(BASE_DIR, "keys")
 PRIVATE_KEY_NAME = "private.pem"
 PUBLIC_KEY_NAME = "public.pem"

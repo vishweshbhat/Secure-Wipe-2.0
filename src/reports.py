@@ -27,7 +27,8 @@ from reportlab.platypus import (
 from src import keys as key_store
 from src.nist import STANDARD, TOOL_IDENTIFIER
 
-BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+from src.paths import BASE_DIR
+
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 
 SIGNATURE_ALGORITHM = "RSASSA-PSS with SHA-256"

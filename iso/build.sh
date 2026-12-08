@@ -97,7 +97,7 @@ lb config \
     --memtest none \
     --apt-indices false \
     --apt-recommends false \
-    --firmware-binary true \
+    --firmware-binary false \
     --firmware-chroot true \
     --iso-application "ByteShift" \
     --iso-publisher "ByteShift; NIST SP 800-88 Rev. 1 media sanitization" \

@@ -45,6 +45,12 @@ class SanitizationOutcome:
 
     @property
     def method(self):
+        # AUTO_PURGE is resolved to a concrete method during a run, but a run
+        # that fails or is blocked before resolution keeps the auto key; it is
+        # not in METHODS, so return the pseudo-method rather than raising, so a
+        # certificate can still be built for the failed outcome.
+        if self.method_key == nist.AUTO_PURGE.key:
+            return nist.AUTO_PURGE
         return nist.METHODS[self.method_key]
 
     @property
@@ -407,6 +413,170 @@ def aggregate_outcomes(folder_path, outcomes, method_key, media_type, dry_run):
     )
 
 
+@dataclass
+class DriveCapabilities:
+    """What a read-only probe learned about a drive's Purge support."""
+
+    device_path: str
+    bus: str = ""
+    transport: object = None
+    nvme: object = None       # dict from drive_commands.nvme_sanitize_capabilities
+    security: object = None   # drive_commands.SecurityState
+    errors: list = field(default_factory=list)
+    probed: bool = False
+
+
+@dataclass
+class PurgeRecommendation:
+    """The method Auto would issue for a drive, and why - or why it cannot."""
+
+    method_key: object = None
+    rationale: str = ""
+    caveats: list = field(default_factory=list)
+    reason_unavailable: str = ""
+
+    @property
+    def ok(self):
+        return self.method_key is not None
+
+
+def probe_drive_capabilities(device):
+    """Read-only query of a drive's Purge capabilities. Linux only; never wipes."""
+    caps = DriveCapabilities(device.path, device.bus, nist.bus_transport(device.bus))
+    if platform.system() != "Linux":
+        return caps
+    caps.probed = True
+    try:
+        if caps.transport == "nvme":
+            caps.nvme = drive_commands.nvme_sanitize_capabilities(device.path)
+        elif caps.transport == "ata":
+            caps.security = drive_commands.read_security_state(device.path)
+    except DriveCommandError as exc:
+        caps.errors.append(str(exc))
+    return caps
+
+
+def _recommend_nvme(caps, media):
+    cap = caps.nvme
+    if not cap:
+        return PurgeRecommendation(
+            reason_unavailable="Could not read the NVMe SANICAP capabilities; "
+            + ("; ".join(caps.errors) or "the controller did not respond.")
+        )
+    if cap.get("block-erase"):
+        key = nist.NVME_SANITIZE_BLOCK_ERASE.key
+        return PurgeRecommendation(
+            method_key=key,
+            rationale=(
+                f"NVMe Sanitize block erase is advertised in SANICAP "
+                f"(0x{cap['sanicap']:x}); it erases every NAND block including "
+                "over-provisioned and unmapped areas. (Table A-8)"
+            ),
+            caveats=list(nist.caveats_for(key, media)),
+        )
+    if cap.get("crypto-erase"):
+        key = nist.NVME_SANITIZE_CRYPTO_ERASE.key
+        return PurgeRecommendation(
+            method_key=key,
+            rationale="Block erase is not advertised; using NVMe Sanitize cryptographic erase.",
+            caveats=list(nist.caveats_for(key, media)),
+        )
+    key = nist.NVME_FORMAT.key
+    return PurgeRecommendation(
+        method_key=key,
+        rationale=f"No Sanitize action in SANICAP (0x{cap['sanicap']:x}); falling back to Format NVM.",
+        caveats=list(nist.caveats_for(key, media))
+        + [
+            "Downgrade: Format NVM is weaker than NVMe Sanitize - no guaranteed "
+            "coverage of unmapped areas and no progress reporting."
+        ],
+    )
+
+
+def _recommend_ata(caps, media):
+    state = caps.security
+    if state is None:
+        return PurgeRecommendation(
+            reason_unavailable="Could not read the ATA security/identify data; "
+            + ("; ".join(caps.errors) or "the drive did not report it (USB bridge?).")
+        )
+    note = ""
+    if state.erase_blocked:
+        note = " The drive is " + ("locked" if state.locked else "frozen") + (
+            "; clear that in pre-flight before running."
+        )
+    if media in (MediaType.FLASH, MediaType.HYBRID):
+        if getattr(state, "sanitize_block_erase_supported", False):
+            key = nist.ATA_SANITIZE_BLOCK_ERASE.key
+            return PurgeRecommendation(
+                method_key=key,
+                rationale="ATA Sanitize block erase is supported; it is the Purge "
+                "for SATA flash. (Table A-8)" + note,
+                caveats=list(nist.caveats_for(key, media)),
+            )
+        if getattr(state, "sanitize_crypto_supported", False):
+            key = nist.CRYPTO_ERASE.key
+            return PurgeRecommendation(
+                method_key=key,
+                rationale="ATA Sanitize crypto scramble is supported." + note,
+                caveats=list(nist.caveats_for(key, media)),
+            )
+        return PurgeRecommendation(
+            reason_unavailable="This SATA SSD advertises no ATA Sanitize feature "
+            "set. ATA Secure Erase is only a Clear on flash (Table A-8 Notes), not "
+            "a Purge, so Auto will not recommend it - use the three-pass overwrite, "
+            "or choose ATA Secure Erase manually as a documented Clear."
+        )
+    if media is not MediaType.MAGNETIC:
+        # Reachable for MediaType.UNKNOWN on an ATA bus (e.g. a SATA SSD whose
+        # rotational flag is unreported). ATA Secure Erase is a Purge only on
+        # confirmed magnetic media - it is Clear on flash - so refuse rather than
+        # risk certifying a Clear as a Purge.
+        return PurgeRecommendation(
+            reason_unavailable="The media type of this ATA drive is unknown. ATA "
+            "Secure Erase is a Purge only on magnetic disks (it is just a Clear on "
+            "flash), so set the media type to Magnetic or Flash Memory first, then "
+            "re-run Auto."
+        )
+    if state.supported:
+        key = nist.ATA_SECURE_ERASE.key
+        enhanced = " (enhanced)" if state.enhanced_erase_supported else ""
+        return PurgeRecommendation(
+            method_key=key,
+            rationale=f"ATA Secure Erase{enhanced} is the Purge for magnetic media. "
+            "(Table A-5, option 2)" + note,
+            caveats=list(nist.caveats_for(key, media)),
+        )
+    return PurgeRecommendation(
+        reason_unavailable="The drive does not support ATA Security commands; use "
+        "the three-pass overwrite as the Purge-equivalent for magnetic media."
+    )
+
+
+def recommend_purge_method(device, caps=None, media_type=None):
+    """Pick the strongest NIST Purge the drive actually supports, or say why not.
+
+    Never recommends a method that is only a Clear on the target media (e.g. ATA
+    Secure Erase on flash), and never a command the bus cannot carry.
+    """
+    media = media_type or device.media_type
+    caps = caps or probe_drive_capabilities(device)
+    if platform.system() != "Linux":
+        return PurgeRecommendation(
+            reason_unavailable="Drive-level Purge needs the Linux boot media to read "
+            "the drive's capabilities; use an overwrite (Clear) on Windows."
+        )
+    if caps.transport == "nvme":
+        return _recommend_nvme(caps, media)
+    if caps.transport == "ata":
+        return _recommend_ata(caps, media)
+    return PurgeRecommendation(
+        reason_unavailable=f"The {device.bus or 'unknown'} bus does not reliably "
+        "pass Purge commands through (USB-SATA/NVMe bridges block them). Connect the "
+        "drive to an internal SATA or NVMe port, or use an overwrite."
+    )
+
+
 def sanitize_device(
     device_path,
     method_key=nist.DEFAULT_METHOD,
@@ -437,9 +607,13 @@ def sanitize_device(
         dry_run=dry_run,
         device=device,
     )
-    outcome.caveats = nist.caveats_for(method_key, effective_media) + [nist.HPA_DCO_CAVEAT]
+    is_auto = method_key == nist.AUTO_PURGE.key
+    outcome.caveats = (
+        [nist.HPA_DCO_CAVEAT] if is_auto
+        else nist.caveats_for(method_key, effective_media) + [nist.HPA_DCO_CAVEAT]
+    )
 
-    method = nist.METHODS.get(method_key)
+    method = nist.AUTO_PURGE if is_auto else nist.METHODS.get(method_key)
     if method is None:
         return _finish(outcome, False, f"Unknown sanitization method: {method_key}")
     outcome.category = method.category
@@ -449,6 +623,19 @@ def sanitize_device(
             outcome,
             False,
             f"{method.label} is not available on {platform.system()}",
+        )
+
+    # Fail closed: a drive command must never be dispatched to a drive whose bus
+    # does not match its transport (an NVMe command to a SATA SSD, or any
+    # pass-through command to a USB bridge), even if the UI is bypassed.
+    # Overwrites and AUTO carry transport=None and pass.
+    if method.transport is not None and method.transport != nist.bus_transport(device.bus):
+        return _finish(
+            outcome,
+            False,
+            f"{method.label} cannot run on a {device.bus or 'unknown'}-bus device: "
+            "its transport does not match this drive. Pick a method offered for "
+            "this drive, or connect it to an internal SATA/NVMe port.",
         )
 
     # The safety guard and pre-flight checks run for a dry run too. A
@@ -475,6 +662,34 @@ def sanitize_device(
 
     if not outcome.preflight.ok:
         return _finish(outcome, False, outcome.preflight.summary())
+
+    if method is nist.AUTO_PURGE:
+        # Resolve to a concrete command from the capabilities pre-flight already
+        # read, so there is no second probe and the dry run reports the real
+        # method. Fail closed when nothing qualifies - never a Success record.
+        caps = DriveCapabilities(
+            device.path,
+            device.bus,
+            nist.bus_transport(device.bus),
+            nvme=outcome.preflight.nvme_capabilities,
+            security=outcome.preflight.security,
+            probed=True,
+        )
+        recommendation = recommend_purge_method(device, caps, effective_media)
+        if not recommendation.ok:
+            return _finish(outcome, False, "Auto Purge: " + recommendation.reason_unavailable)
+        method = nist.METHODS[recommendation.method_key]
+        method_key = method.key
+        outcome.method_key = method.key
+        outcome.category = method.category
+        outcome.caveats = (
+            list(recommendation.caveats)
+            + [nist.HPA_DCO_CAVEAT]
+            + list(outcome.preflight.warnings)
+        )
+        outcome.passes_applied.append(
+            f"Auto-selected {method.label}: {recommendation.rationale}"
+        )
 
     if dry_run:
         plan_passes = (
@@ -601,8 +816,14 @@ def _hardware_sanitize(outcome, device, method, verification_type, progress):
     try:
         if progress:
             progress(0.15, "Sampling media before sanitization")
+        # Sample densely: more before-samples raise the chance of catching
+        # regions that held distinctive data, which is what a crypto-erase
+        # verification needs. (It cannot help on a genuinely blank drive; the
+        # INCONCLUSIVE outcome covers that.)
         with open(device.path, "rb", buffering=0) as handle:
-            before = verify_mod.read_samples(handle, length)
+            before = verify_mod.read_samples(
+                handle, length, subsections=verify_mod.DEFAULT_SUBSECTIONS * 2
+            )
     except OSError as exc:
         return _finish(outcome, False, f"Could not sample device: {exc}")
 
@@ -628,12 +849,31 @@ def _hardware_sanitize(outcome, device, method, verification_type, progress):
     except OSError as exc:
         return _finish(outcome, False, f"Could not sample device after erase: {exc}")
 
-    outcome.verification = verify_mod.verify_crypto_erase(before, after, length)
+    # Block erase leaves a uniform erased pattern; crypto erase and ATA Secure
+    # Erase leave no guaranteed readback value, so they are verified by change.
+    if method in nist.CHANGE_VERIFIED_METHODS:
+        outcome.verification = verify_mod.verify_crypto_erase(before, after, length)
+    else:
+        outcome.verification = verify_mod.verify_block_erase(before, after, length)
+
+    if outcome.verification.inconclusive:
+        return _finish(
+            outcome,
+            False,
+            "Verification inconclusive: too few sampled regions held distinctive "
+            "data before the erase to confirm it changed the media (common on an "
+            "empty or TRIMmed SSD). The drive reported success, but this tool "
+            "could not verify it - re-verify with an independent tool before "
+            "certifying.",
+        )
     if not outcome.verification.passed:
         return _finish(
             outcome,
             False,
-            "Verification failed: sampled locations were unchanged after sanitization",
+            "Verification failed: " + (
+                outcome.verification.note
+                or "sampled locations did not confirm sanitization"
+            ),
         )
     return _finish(outcome, True)
 

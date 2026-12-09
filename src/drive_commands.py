@@ -24,6 +24,14 @@ HDPARM_CONFIRM = "--yes-i-know-what-i-am-doing"
 
 DEFAULT_SECURITY_PASSWORD = "ByteShift"
 SANITIZE_POLL_SECONDS = 5
+# Neither `nvme sanitize-log` (SSTAT/SPROG) nor `hdparm --sanitize-status`
+# carries a generation counter, so a status read right after issuing can still
+# describe the PREVIOUS operation. Confirm the operation actually began before
+# any terminal status is trusted: poll rapidly for a bounded window to catch a
+# short-lived in-progress state, then settle-and-reread for a sub-second erase.
+SANITIZE_START_CONFIRM_SECONDS = 30
+SANITIZE_START_POLL_SECONDS = 0.25
+SANITIZE_SETTLE_SECONDS = 1
 
 
 class DriveCommandError(RuntimeError):
@@ -76,6 +84,11 @@ class SecurityState:
     enhanced_erase_supported: bool = False
     erase_minutes: int = 0
     enhanced_erase_minutes: int = 0
+    # ATA Sanitize feature set support, parsed from the hdparm -I command list.
+    sanitize_supported: bool = False
+    sanitize_block_erase_supported: bool = False
+    sanitize_crypto_supported: bool = False
+    sanitize_overwrite_supported: bool = False
     raw: str = ""
 
     @property
@@ -144,6 +157,18 @@ def _parse_security_block(text):
     return state
 
 
+def _parse_sanitize_support(text, state):
+    """Read ATA Sanitize feature-set support from the hdparm -I command list."""
+    def has(name):
+        return re.search(rf"^\s*\*?\s*{name}", text, re.I | re.M) is not None
+
+    state.sanitize_supported = has(r"SANITIZE feature set")
+    state.sanitize_block_erase_supported = has(r"BLOCK ERASE EXT")
+    state.sanitize_crypto_supported = has(r"CRYPTO SCRAMBLE EXT")
+    state.sanitize_overwrite_supported = has(r"OVERWRITE EXT")
+    return state
+
+
 def read_security_state(device_path):
     """Query the ATA security state, including whether the drive is frozen."""
     require_linux_tools(HDPARM)
@@ -157,7 +182,7 @@ def read_security_state(device_path):
             "an NVMe device, or behind a USB bridge that does not pass ATA "
             "commands through."
         )
-    return state
+    return _parse_sanitize_support(output, state)
 
 
 UNFREEZE_INSTRUCTIONS = """A frozen drive must be power-cycled without rebooting the machine. Options,
@@ -381,32 +406,75 @@ def ata_sanitize(device_path, action="block-erase", poll=None):
     if state.frozen:
         raise DriveCommandError(state.explain() + "\n\n" + UNFREEZE_INSTRUCTIONS)
 
+    baseline = _ata_sanitize_status(device_path)  # before issuing, for the fast path
     ok, output = run([HDPARM, HDPARM_CONFIRM, flags[action], device_path])
     if not ok:
         return False, f"ATA sanitize {action} failed to start: {output}"
 
-    return _poll_ata_sanitize(device_path, poll, f"ATA sanitize {action}")
+    return _poll_ata_sanitize(device_path, baseline, poll, f"ATA sanitize {action}")
 
 
-def _poll_ata_sanitize(device_path, poll, label, timeout=24 * 3600):
-    """Wait for an asynchronous ATA sanitize to report completion."""
+def _ata_sanitize_status(device_path):
+    """Parse `hdparm --sanitize-status` into a dict both the poll loop and the
+    baseline snapshot interpret identically."""
+    ok, output = run([HDPARM, "--sanitize-status", device_path])
+    lowered = output.lower()
+    match = re.search(r"(\d+(?:\.\d+)?)\s*%", output)
+    return {
+        "ok": ok,
+        "output": output,
+        "in_progress": ok and ("sanitize operation in progress" in lowered or "sd_state: 0x2" in lowered),
+        "failed": ok and "failed" in lowered,
+        # Best-effort explicit terminal completion token (idle/complete, no error).
+        "succeeded": ok and ("sd_state: 0x1" in lowered or "completed without error" in lowered),
+        "percent": float(match.group(1)) if match else None,
+    }
+
+
+def _poll_ata_sanitize(device_path, baseline, poll, label, timeout=24 * 3600):
+    """Wait for the ATA sanitize just issued - not a stale one - to complete."""
     deadline = time.time() + timeout
+    start_deadline = time.time() + SANITIZE_START_CONFIRM_SECONDS
+    started = False
     last = ""
     while time.time() < deadline:
-        ok, output = run([HDPARM, "--sanitize-status", device_path])
-        last = output
-        lowered = output.lower()
-        if not ok:
-            return False, f"{label}: status query failed: {output}"
-        if "sanitize operation in progress" in lowered or "sd_state: 0x2" in lowered:
-            match = re.search(r"(\d+(?:\.\d+)?)\s*%", output)
-            if poll and match:
-                poll(float(match.group(1)) / 100.0, f"{label}: {match.group(1)}% complete")
+        status = _ata_sanitize_status(device_path)
+        last = status["output"]
+        if not status["ok"]:
+            return False, f"{label}: status query failed: {status['output']}"
+        if status["in_progress"]:
+            started = True
+            if poll and status["percent"] is not None:
+                poll(status["percent"] / 100.0, f"{label}: {status['percent']}% complete")
             time.sleep(SANITIZE_POLL_SECONDS)
             continue
-        if "failed" in lowered:
-            return False, f"{label} reported failure: {output}"
-        return True, f"{label} completed. {output}".strip()
+        if started:
+            # We watched this operation run; its terminal status is authoritative.
+            if status["failed"]:
+                return False, f"{label} reported failure: {status['output']}"
+            return True, f"{label} completed. {status['output']}".strip()
+        # Not yet confirmed started: ignore a possibly-stale terminal/failed status.
+        if time.time() < start_deadline:
+            time.sleep(SANITIZE_START_POLL_SECONDS)
+            continue
+        # Never saw in-progress: settle, re-read, and accept success only if the
+        # status freshly flipped from the pre-issue baseline (sub-second erase).
+        time.sleep(SANITIZE_SETTLE_SECONDS)
+        status = _ata_sanitize_status(device_path)
+        last = status["output"]
+        if status["in_progress"]:
+            started = True
+            continue
+        # Accept a fast completion only if the pre-issue baseline was actually
+        # read and was NOT already success - otherwise a stale prior success (or
+        # an unreadable baseline) could be attributed to this invocation.
+        if status["succeeded"] and baseline["ok"] and not baseline["succeeded"]:
+            return True, f"{label} completed (fast erase). {status['output']}".strip()
+        return False, (
+            f"{label}: could not confirm the sanitize started within "
+            f"{SANITIZE_START_CONFIRM_SECONDS}s (last status: {last}). Treating it "
+            "as NOT sanitized; content verification must adjudicate."
+        )
     return False, f"{label} did not complete within {timeout}s. Last status: {last}"
 
 
@@ -523,25 +591,67 @@ def nvme_sanitize(device_path, action="block-erase", poll=None, timeout=24 * 360
             f"{', '.join(supported) if supported else 'none'}."
         )
 
+    # Baseline before issuing: SSTAT has no generation counter, so the prior
+    # state is the only way to tell a stale terminal status from a fresh one.
+    try:
+        baseline = nvme_sanitize_log(device_path)
+    except DriveCommandError:
+        baseline = None
+
     ok, output = run(
         [NVME, "sanitize", device_path, "--sanact", str(NVME_SANITIZE_ACTIONS[action])]
     )
     if not ok:
         return False, f"NVMe sanitize {action} failed to start: {output}"
 
+    return _await_nvme_sanitize(device_path, baseline, poll, action, timeout)
+
+
+def _await_nvme_sanitize(device_path, baseline, poll, action, timeout):
+    """Wait for the sanitize just issued - not a stale one - to finish."""
+    label = f"NVMe sanitize {action}"
     deadline = time.time() + timeout
+    start_deadline = time.time() + SANITIZE_START_CONFIRM_SECONDS
+    started = False
     while time.time() < deadline:
         log = nvme_sanitize_log(device_path)
         if log["in_progress"]:
+            started = True
             if poll:
-                poll(log["fraction"], f"NVMe sanitize {action}: {log['fraction'] * 100:.1f}%")
+                poll(log["fraction"], f"{label}: {log['fraction'] * 100:.1f}%")
             time.sleep(SANITIZE_POLL_SECONDS)
             continue
-        if log["succeeded"]:
-            return True, f"NVMe sanitize {action} completed ({log['label']})."
-        return False, f"NVMe sanitize {action} did not succeed: {log['label']}."
-
-    return False, f"NVMe sanitize {action} did not complete within {timeout}s."
+        if started:
+            # We watched this operation run; its terminal status is authoritative.
+            if log["succeeded"]:
+                return True, f"{label} completed ({log['label']})."
+            return False, f"{label} did not succeed: {log['label']}."
+        # Not yet confirmed started: a terminal status here may be the previous
+        # sanitize. Do not trust success and do not abort on failure/never.
+        if time.time() < start_deadline:
+            time.sleep(SANITIZE_START_POLL_SECONDS)
+            continue
+        # Window elapsed with no in-progress seen: either the drive never began,
+        # or a sub-second erase finished between polls. Settle and decide.
+        time.sleep(SANITIZE_SETTLE_SECONDS)
+        final = nvme_sanitize_log(device_path)
+        if final["in_progress"]:
+            started = True
+            continue
+        baseline_success = bool(baseline and baseline["succeeded"])
+        if final["succeeded"] and baseline is not None and not baseline_success:
+            # Non-success baseline flipped to success: a genuine fast erase for
+            # this invocation (in-progress was simply too brief to observe).
+            if poll:
+                poll(1.0, f"{label}: complete")
+            return True, f"{label} completed ({final['label']})."
+        return False, (
+            f"{label}: could not confirm the operation started within "
+            f"{SANITIZE_START_CONFIRM_SECONDS}s; the sanitize log still reads "
+            f"'{final['label']}'. Treating it as NOT sanitized - content "
+            "verification must adjudicate."
+        )
+    return False, f"{label} did not complete within {timeout}s."
 
 
 def nvme_format(device_path, secure_erase_setting=1):

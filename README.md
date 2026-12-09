@@ -25,7 +25,7 @@ wipe it could not confirm.
 | Signing key protected by passphrase | Working, tested |
 | Safety guards | Working, tested |
 | Live USB image | **Built** 2026-12-08 (commit `8f4c587`) and written to a stick; **not yet boot-tested** |
-| ATA / NVMe drive commands (Purge) | Implemented, parsers tested, **never run on real hardware**; [known issues](#known-issues) |
+| ATA / NVMe drive commands (Purge) | Implemented with bus-aware auto-selection; parsers and logic unit-tested, **never run on real hardware** |
 | Third-party certification | **None.** See [validation](docs/validation.md) |
 
 Read [Limitations](#limitations) before using this on anything that matters.
@@ -234,19 +234,27 @@ drive-level Purge from the USB stick. See [Media types](docs/media-types.md).
 - **Verification sees what the controller exposes.** On flash, read-back
   confirms the logical view, not the physical NAND.
 
-### Known issues
+### Drive-level Purge: auto-selection and verification
 
-In the drive-command path (Linux Purge methods), found in review and not yet
-fixed:
+On the Linux boot media, **Auto - strongest Purge** reads the drive's bus and
+queried capabilities and issues the strongest NIST Purge the hardware actually
+supports: NVMe Sanitize block (or crypto) erase, ATA Sanitize block erase for
+SATA flash, or ATA Secure Erase for magnetic disks. It never offers a command
+the bus cannot carry, and never a method that is only a Clear on the target
+media (so it refuses, rather than mislabel, ATA Secure Erase on flash). When no
+Purge qualifies it says so instead of downgrading silently.
 
-1. A correct block erase of a mostly empty SSD can **fail verification**:
-   regions that were already zero are counted as unchanged.
-2. Sanitize status is read immediately after the command is issued, so a stale
-   result from a previous sanitize can be reported.
-3. Both ATA and NVMe commands are offered for any flash drive, whatever its
-   bus. They fail safely, but only the matching ones should be shown.
+Verification matches the method: block erase and Format are checked for a
+uniform erased readback with no residual data (so an already-blank SSD passes),
+while crypto erase and ATA Secure Erase are checked by before/after change and
+report **inconclusive** - never a false pass - when the drive held no
+distinctive data to compare. A sanitize is accepted only once it is observed to
+run for this invocation, so a stale status from a previous sanitize cannot
+certify a wipe that never happened.
 
-None of these affect the overwrite methods.
+> **Still unvalidated on hardware.** This logic has unit tests but has never run
+> against a physical drive. Treat the first real run as commissioning, and
+> confirm the result with an independent recovery test.
 
 ---
 

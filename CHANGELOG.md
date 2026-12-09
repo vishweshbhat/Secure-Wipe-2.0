@@ -4,6 +4,47 @@ Notable changes to ByteShift. Dates are UTC.
 
 ---
 
+## Unreleased
+
+### Added
+
+- **Auto - strongest Purge** (Linux boot media). Reads the drive's bus and
+  queried capabilities (NVMe SANICAP, ATA Sanitize feature set) and resolves the
+  strongest NIST Purge the hardware supports, with a plain-language rationale and
+  any downgrade caveats. It never recommends a command the bus cannot carry, nor
+  a method that is only a Clear on the target media, and fails closed (no Success
+  certificate) when nothing qualifies. Resolved in the engine from the same
+  pre-flight read the run uses, so the simulation reports the real method.
+
+### Fixed (drive-level Purge, Linux)
+
+- **Bus-aware method selection.** A SATA SSD is no longer offered NVMe commands
+  nor an NVMe SSD ATA commands; a USB-bridged drive is offered overwrite only.
+  The engine also fail-closed refuses a command whose transport does not match
+  the drive's bus, even if the UI is bypassed.
+- **Empty-SSD false verification failure.** A correct block erase of an already
+  blank or TRIMmed SSD was reported as a failure. Verification now matches the
+  method: block erase and Format are checked for a uniform erased readback (a
+  blank drive passes), while crypto erase and ATA Secure Erase are checked by
+  before/after change and report **inconclusive** - never a false pass - when the
+  drive held no distinctive data.
+- **Sanitize status race.** A completion is attributed to this invocation only
+  after the operation is observed to run (or proven fresh against a pre-issue
+  baseline), so a stale status from a previous sanitize can no longer certify a
+  wipe that never happened - on both the NVMe and ATA paths.
+- **ATA Secure Erase mis-verification.** It no longer requires a uniform readback
+  (enhanced/SED variants leave a vendor pattern or random content), which would
+  have failed a genuinely purged drive.
+- **Unresolved Auto on a failed run** no longer crashes certificate generation.
+
+### Security
+
+- Auto will not resolve ATA Secure Erase for a drive of **unknown** media type
+  (it is only a Clear on flash), preventing a Clear from being certified as a
+  Purge; the operator must state the media first.
+
+---
+
 ## 2.1 — 2026-12-07
 
 ### Changed

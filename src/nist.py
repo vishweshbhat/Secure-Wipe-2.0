@@ -98,6 +98,9 @@ class Method:
     requires_root: bool = False
     platforms: tuple = ("Windows", "Linux", "Darwin")
     caveats: tuple = ()
+    # Bus the vendor command is issued over. None = portable read/write
+    # overwrite, valid on any transport; "ata" = hdparm; "nvme" = nvme-cli.
+    transport: str = None
 
     def applies_to(self, media_type):
         return media_type in self.media or MediaType.UNKNOWN in self.media
@@ -165,6 +168,7 @@ ATA_SECURE_ERASE = Method(
     ),
     requires_root=True,
     platforms=("Linux",),
+    transport="ata",
     caveats=(
         "Given the variability in implementation of the ATA Security feature "
         "set, NIST does not recommend this command without first confirming "
@@ -184,6 +188,7 @@ ATA_SANITIZE_BLOCK_ERASE = Method(
     description="Issues the ATA Sanitize Device block erase command via hdparm.",
     requires_root=True,
     platforms=("Linux",),
+    transport="ata",
 )
 
 NVME_SANITIZE_BLOCK_ERASE = Method(
@@ -199,6 +204,7 @@ NVME_SANITIZE_BLOCK_ERASE = Method(
     ),
     requires_root=True,
     platforms=("Linux",),
+    transport="nvme",
 )
 
 NVME_SANITIZE_CRYPTO_ERASE = Method(
@@ -213,6 +219,7 @@ NVME_SANITIZE_CRYPTO_ERASE = Method(
     ),
     requires_root=True,
     platforms=("Linux",),
+    transport="nvme",
     caveats=(
         "Do not use Cryptographic Erase if encryption was enabled after "
         "sensitive data was already stored unencrypted, or if that is unknown. "
@@ -236,6 +243,7 @@ NVME_FORMAT = Method(
     ),
     requires_root=True,
     platforms=("Linux",),
+    transport="nvme",
     caveats=(
         "NVMe Sanitize is the stronger option and should be used when SANICAP "
         "advertises it; Format NVM is a fallback for controllers that do not.",
@@ -254,6 +262,7 @@ CRYPTO_ERASE = Method(
     ),
     requires_root=True,
     platforms=("Linux",),
+    transport="ata",
     caveats=(
         "Do not use Cryptographic Erase if encryption was enabled after "
         "sensitive data was already stored unencrypted, or if that is unknown. "
@@ -262,6 +271,24 @@ CRYPTO_ERASE = Method(
         "a known value; verification requires sampling the same locations "
         "before and after. (Section 4.7.3)",
     ),
+)
+
+# A pseudo-method: the UI and engine recognise it, but it is deliberately NOT
+# in METHODS. It is resolved to a concrete drive command at run time from the
+# drive's queried capabilities (see wipe_engine.recommend_purge_method), so it
+# must never reach METHODS[...], caveats_for() or _drive_command() unresolved.
+AUTO_PURGE = Method(
+    key="auto_purge",
+    label="Auto - strongest supported Purge",
+    category=Category.PURGE,
+    media=(MediaType.FLASH, MediaType.HYBRID, MediaType.MAGNETIC),
+    reference="Table A-5 / A-8 (method chosen from the drive's capabilities)",
+    description=(
+        "Reads the drive's capabilities and issues the strongest NIST Purge the "
+        "hardware actually supports."
+    ),
+    requires_root=True,
+    platforms=("Linux",),
 )
 
 METHODS = {
@@ -288,10 +315,42 @@ DRIVE_COMMAND_METHODS = (
     CRYPTO_ERASE,
 )
 
+# How a drive command's result is verified (see src/verify.py). Block erase and
+# Format-with-user-data-erase leave a uniform value (all 0x00 / all 0xFF), so the
+# readback is checked for residual structured data. Crypto erase leaves random
+# content, and ATA Secure Erase has NO guaranteed readback value (the spec allows
+# a vendor pattern, and the enhanced/SED variant leaves random ciphertext); both
+# are verified by before/after change, reporting INCONCLUSIVE on an already-blank
+# drive rather than a false failure.
+UNIFORM_READBACK_METHODS = (
+    ATA_SANITIZE_BLOCK_ERASE,
+    NVME_SANITIZE_BLOCK_ERASE,
+    NVME_FORMAT,
+)
+CHANGE_VERIFIED_METHODS = (NVME_SANITIZE_CRYPTO_ERASE, CRYPTO_ERASE, ATA_SECURE_ERASE)
+
 # Methods implemented as portable read/write overwrite, usable on any platform.
 OVERWRITE_METHODS = (OVERWRITE_SINGLE, OVERWRITE_THREE_PASS)
 
 DEFAULT_METHOD = OVERWRITE_SINGLE.key
+
+# Buses whose drives accept ATA pass-through (hdparm). NVMe is detected
+# separately. A USB bridge or an unknown bus maps to no transport, because
+# bridges do not reliably pass ATA/NVMe security or sanitize commands through.
+_ATA_BUSES = ("sata", "ata", "pata", "ide", "sas", "scsi")
+# Sentinel for methods_for: "no bus given" lists every transport (the Settings
+# reference catalogue), distinct from bus=None which means an unknown bus.
+_ANY_BUS = object()
+
+
+def bus_transport(bus):
+    """Classify a device bus string into the transport its commands use."""
+    name = (bus or "").strip().lower()
+    if "nvme" in name:
+        return "nvme"
+    if name in _ATA_BUSES:
+        return "ata"
+    return None
 
 
 @dataclass
@@ -333,13 +392,22 @@ def build_overwrite_plan(method_key):
     raise ValueError(f"{method.label} is not a read/write overwrite method")
 
 
-def methods_for(media_type, platform_name):
-    """Methods that are meaningful for this media type on this platform."""
-    return [
-        m
-        for m in METHODS.values()
-        if m.applies_to(media_type) and platform_name in m.platforms
-    ]
+def methods_for(media_type, platform_name, bus=_ANY_BUS):
+    """Methods meaningful for this media type and platform.
+
+    When `bus` is given, drive-command methods are further filtered to the
+    drive's transport, so a SATA SSD is never offered an NVMe command and vice
+    versa. Omitting `bus` lists every transport (the Settings catalogue).
+    """
+    transport = None if bus is _ANY_BUS else bus_transport(bus)
+    result = []
+    for m in METHODS.values():
+        if not m.applies_to(media_type) or platform_name not in m.platforms:
+            continue
+        if bus is not _ANY_BUS and m.transport is not None and m.transport != transport:
+            continue
+        result.append(m)
+    return result
 
 
 def caveats_for(method_key, media_type):

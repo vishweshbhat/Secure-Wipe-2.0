@@ -23,6 +23,20 @@ SAMPLES_PER_SUBSECTION = 2
 SUBSECTION_SAMPLE_FRACTION = 0.05
 MAX_RECORDED_MISMATCHES = 32
 
+# Before/after sampling can only testify about a region whose pre-wipe contents
+# were distinctive. A region that was already a constant fill (all 0x00 after
+# TRIM, all 0xFF on fresh flash) reads identically before and after regardless
+# of outcome, so it carries no verification signal. Below this many informative
+# regions, a crypto-erase cannot be confirmed by comparison and the result is
+# reported INCONCLUSIVE rather than a false pass or a false fail.
+MIN_INFORMATIVE_SAMPLES = 8
+
+
+def is_uniform(data):
+    """True when `data` carries no before/after signal: empty, or one byte
+    value repeated (all 0x00, all 0xFF, or any constant fill)."""
+    return not data or data == data[:1] * len(data)
+
 
 @dataclass
 class VerificationResult:
@@ -34,6 +48,9 @@ class VerificationResult:
     mismatches: list = field(default_factory=list)
     mismatch_count: int = 0
     note: str = ""
+    # The wipe could neither be confirmed nor shown to have failed. Never a
+    # pass: the caller must not certify an inconclusive result as success.
+    inconclusive: bool = False
 
     @property
     def coverage_ratio(self):
@@ -44,7 +61,7 @@ class VerificationResult:
     def summary(self):
         if self.verification_type is VerificationType.NONE:
             return self.note or "Not verified"
-        status = "PASSED" if self.passed else "FAILED"
+        status = "INCONCLUSIVE" if self.inconclusive else ("PASSED" if self.passed else "FAILED")
         return (
             f"{self.verification_type.value} verification {status} - "
             f"{self.locations_checked} location(s), "
@@ -56,7 +73,11 @@ class VerificationResult:
     def as_dict(self):
         return {
             "verification_method": self.verification_type.value,
-            "result": "Passed" if self.passed else "Failed",
+            "result": (
+                "Inconclusive" if self.inconclusive
+                else "Passed" if self.passed else "Failed"
+            ),
+            "inconclusive": self.inconclusive,
             "locations_checked": self.locations_checked,
             "bytes_checked": self.bytes_checked,
             "target_size_bytes": self.target_size,
@@ -232,25 +253,90 @@ def read_samples(stream, length, subsections=DEFAULT_SUBSECTIONS, rng=None):
     return samples
 
 
-def verify_crypto_erase(before, after, target_size=0):
-    """Confirm Cryptographic Erase changed the contents at sampled locations."""
-    unchanged = [
-        b["offset"]
-        for b, a in zip(before, after)
-        if b["data"] == a["data"] and b["data"]
-    ]
+def verify_block_erase(before, after, target_size=0):
+    """Confirm a block erase left a uniformly erased device (no residual data).
+
+    A block erase (ATA/NVMe Sanitize block erase, Format with user-data erase,
+    ATA Secure Erase) leaves every addressable location reading a uniform erased
+    value - typically all zeros, sometimes all 0xFF - with no a-priori known
+    fixed value. So this does NOT compare against a pattern: it fails if any
+    sampled location still holds structured (non-uniform) data. A command that
+    did nothing leaves the drive's real (non-uniform) data in place and so is
+    caught the same way, while an already-blank device legitimately passes -
+    which a before/after change comparison would wrongly flag as a failure. The
+    `before` samples are accepted for a symmetric interface with the crypto
+    check and are not needed: a correct block erase is defined by its result.
+    """
+    residual = [a["offset"] for a in after if not is_uniform(a["data"])]
     checked = sum(len(a["data"]) for a in after)
+    return VerificationResult(
+        verification_type=VerificationType.SAMPLING,
+        passed=not residual and bool(after),
+        bytes_checked=checked,
+        target_size=target_size,
+        locations_checked=len(after),
+        mismatches=[
+            {"offset": o, "expected": "uniform erased pattern", "found": "residual data"}
+            for o in residual[:MAX_RECORDED_MISMATCHES]
+        ],
+        mismatch_count=len(residual),
+        note=(
+            "Block erase leaves no known fixed value; confirmed every sampled "
+            "location holds a uniform erased pattern with no residual data "
+            "(Section 4.7.3)"
+        ),
+    )
+
+
+def verify_crypto_erase(before, after, target_size=0):
+    """Confirm Cryptographic Erase changed the contents at sampled locations.
+
+    Crypto erase replaces the data with unreadable (effectively random) content,
+    so verification compares before and after and expects a change. Only samples
+    whose BEFORE contents were non-uniform can testify to this: a region that
+    was a constant fill beforehand is indistinguishable before and after
+    whatever the outcome, so it is excluded. With too few informative samples
+    (e.g. an already-blank or TRIMmed drive) the erase cannot be confirmed; the
+    result is INCONCLUSIVE - never a pass, and not a false fail.
+    """
+    informative = [(b, a) for b, a in zip(before, after) if not is_uniform(b["data"])]
+    uninformative = min(len(before), len(after)) - len(informative)
+    checked = sum(len(a["data"]) for a in after)
+
+    if len(informative) < MIN_INFORMATIVE_SAMPLES:
+        return VerificationResult(
+            verification_type=VerificationType.SAMPLING,
+            passed=False,
+            inconclusive=True,
+            bytes_checked=checked,
+            target_size=target_size,
+            locations_checked=len(after),
+            mismatch_count=0,
+            note=(
+                f"INCONCLUSIVE: only {len(informative)} of {len(after)} sampled "
+                f"region(s) held distinctive data before the erase "
+                f"({uninformative} were already a constant fill, e.g. all-zero "
+                "after TRIM) - too few to confirm a Cryptographic Erase changed "
+                "the media. Re-verify with an independent tool (Section 4.7.3)."
+            ),
+        )
+
+    unchanged = [b["offset"] for b, a in informative if b["data"] == a["data"]]
     return VerificationResult(
         verification_type=VerificationType.SAMPLING,
         passed=not unchanged,
         bytes_checked=checked,
         target_size=target_size,
         locations_checked=len(after),
-        mismatches=[{"offset": o, "expected": "changed", "found": "unchanged"} for o in unchanged[:MAX_RECORDED_MISMATCHES]],
+        mismatches=[
+            {"offset": o, "expected": "changed", "found": "unchanged"}
+            for o in unchanged[:MAX_RECORDED_MISMATCHES]
+        ],
         mismatch_count=len(unchanged),
         note=(
-            "Compared pseudorandom samples captured before and after "
-            "Cryptographic Erase (Section 4.7.3)"
+            f"Compared {len(informative)} informative of {len(after)} sampled "
+            f"region(s) before and after Cryptographic Erase ({uninformative} "
+            "uniform region(s) excluded as uninformative) (Section 4.7.3)"
         ),
     )
 

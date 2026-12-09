@@ -254,6 +254,7 @@ class HomePage(QWidget):
             self._refresh_methods()
 
     def _refresh_devices(self, keep=None):
+        self._caps_cache = {}  # re-probe capabilities after a rescan
         self.device_group.clear()
         while self.device_list.count():
             item = self.device_list.takeAt(0)
@@ -455,14 +456,37 @@ class HomePage(QWidget):
         card.add(self.drive_options)
         return card
 
+    def _capabilities_for(self, device):
+        cache = self.__dict__.setdefault("_caps_cache", {})
+        if device.path not in cache:
+            cache[device.path] = wipe_engine.probe_drive_capabilities(device)
+        return cache[device.path]
+
     def _refresh_methods(self, _value=None):
         if not hasattr(self, "method_group"):
             return
         previous = self.method_group.current()
         self.method_group.clear()
+        self._auto_recommendation = None
 
         if self._current_target() == "device":
-            available = nist.methods_for(self._current_media(), platform.system())
+            device = self.device_group.current()
+            bus = device.bus if device else None
+            available = nist.methods_for(self._current_media(), platform.system(), bus=bus)
+            # Auto only where a drive-level Purge is reachable: Linux, on a bus
+            # that passes ATA/NVMe commands through (not a USB bridge).
+            if IS_LINUX and device is not None and nist.bus_transport(device.bus) is not None:
+                rec = wipe_engine.recommend_purge_method(
+                    device, self._capabilities_for(device), self._current_media()
+                )
+                self._auto_recommendation = rec
+                if rec.ok:
+                    caption = f"Resolves to {nist.METHODS[rec.method_key].label}"
+                else:
+                    caption = "No drive-level Purge available for this drive"
+                tile = Tile("Auto - strongest Purge", caption, chips=[chip("AUTO", "purge")], compact=True)
+                tile.setEnabled(rec.ok)
+                self.method_list.addWidget(self.method_group.add(tile, nist.AUTO_PURGE))
         else:
             available = list(nist.OVERWRITE_METHODS)
 
@@ -473,8 +497,10 @@ class HomePage(QWidget):
             tile = Tile(method.label, method.reference, chips=chips, compact=True)
             self.method_list.addWidget(self.method_group.add(tile, method))
 
-        if available:
-            self.method_group.select(previous if previous in available else available[0])
+        auto_ok = self._auto_recommendation is not None and self._auto_recommendation.ok
+        selectable = ([nist.AUTO_PURGE] if auto_ok else []) + available
+        if selectable:
+            self.method_group.select(previous if previous in selectable else selectable[0])
         else:
             self.method_notice.set("No method is available for this target on this platform.", "danger")
             self._update_summary()
@@ -482,6 +508,23 @@ class HomePage(QWidget):
     def _method_changed(self, _value=None):
         method = self.method_group.current()
         if method is None:
+            return
+        if method is nist.AUTO_PURGE:
+            rec = getattr(self, "_auto_recommendation", None)
+            if rec and rec.ok:
+                resolved = nist.METHODS[rec.method_key]
+                lines = [f"<b>Auto &rarr; {resolved.label}</b> ({resolved.reference})", rec.rationale]
+                caveats = rec.caveats
+            else:
+                lines = ["<b>Auto - strongest Purge</b>", rec.reason_unavailable if rec else "Not resolved."]
+                caveats = []
+            if caveats:
+                lines.append("<br>".join(f"&bull; {c}" for c in caveats))
+            self.method_notice.set(
+                "<br><br>".join(lines),
+                "info" if (rec and rec.ok and not caveats) else "warning",
+            )
+            self._update_summary()
             return
         lines = [f"<b>{method.reference}</b><br>{method.description}"]
         caveats = nist.caveats_for(method.key, self._current_media())
@@ -707,13 +750,27 @@ class HomePage(QWidget):
             target_text = self.path_edit.text().strip() or f"No {target} selected"
             verification = VerificationType.FULL.value
 
+        method_label = method.label if method else "-"
+        method_category = method.category if method else None
+        auto_ok = False
+        if method is nist.AUTO_PURGE:
+            rec = getattr(self, "_auto_recommendation", None)
+            auto_ok = bool(rec and rec.ok)
+            if auto_ok:
+                resolved = nist.METHODS[rec.method_key]
+                method_label = f"Auto → {resolved.label}"
+                method_category = resolved.category
+            else:
+                method_label = "Auto (no Purge available)"
+                method_category = None
+
         rows = [
             ("Target", target_text),
             ("Media", self._current_media().value),
-            ("Method", method.label if method else "-"),
+            ("Method", method_label),
         ]
-        if method:
-            rows.append(("Category", method.category.value.upper(), {"tone": CATEGORY_TONES[method.category]}))
+        if method_category is not None:
+            rows.append(("Category", method_category.value.upper(), {"tone": CATEGORY_TONES[method_category]}))
         rows.append(("Verification", verification))
         rows.append((
             "Mode",
@@ -722,7 +779,8 @@ class HomePage(QWidget):
         ))
         self.summary.set_rows(rows)
         if self.worker is None:
-            self.run_btn.setEnabled(method is not None)
+            usable = method is not None and (method is not nist.AUTO_PURGE or auto_ok)
+            self.run_btn.setEnabled(usable)
 
     # --- execution ----------------------------------------------------------
 

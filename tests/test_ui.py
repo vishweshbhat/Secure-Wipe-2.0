@@ -80,6 +80,53 @@ def test_methods_follow_media_type(window):
     assert "Table A-8" in page.method_notice.text.text()
 
 
+def test_auto_tile_resolves_on_linux(window, monkeypatch):
+    import home_page
+    from src import nist, wipe_engine
+
+    nvme = Device(
+        path=r"\\.\PhysicalDrive7", name="PhysicalDrive7", model="NVMe SSD",
+        size=512 * 1024**3, media_type=MediaType.FLASH, bus="NVMe",
+        is_system=False, is_boot=False, mountpoints=[],
+    )
+    monkeypatch.setattr(home_page, "list_devices", lambda: [nvme])
+    monkeypatch.setattr(home_page, "IS_LINUX", True)
+    monkeypatch.setattr(home_page.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(wipe_engine.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        home_page.wipe_engine, "probe_drive_capabilities",
+        lambda device: wipe_engine.DriveCapabilities(
+            device.path, device.bus, "nvme", nvme={"block-erase": True, "sanicap": 0x2}
+        ),
+    )
+    page = window.home_page
+    page.target_group.select("device")
+    page._refresh_devices()
+    page.device_group.select(nvme)
+
+    datas = [data for _tile, data in page.method_group.tiles()]
+    assert nist.AUTO_PURGE in datas
+    page.method_group.select(nist.AUTO_PURGE)
+    assert page._auto_recommendation.ok
+    assert page._auto_recommendation.method_key == nist.NVME_SANITIZE_BLOCK_ERASE.key
+    _desc, method, _job = page._build_job()
+    assert method.key == nist.AUTO_PURGE.key  # engine resolves it at run time
+
+
+def test_no_auto_tile_for_usb_bridge(window, monkeypatch):
+    import home_page
+    from src import nist
+
+    monkeypatch.setattr(home_page, "IS_LINUX", True)
+    monkeypatch.setattr(home_page.platform, "system", lambda: "Linux")
+    page = window.home_page
+    page.target_group.select("device")
+    page._refresh_devices()
+    page.device_group.select(PEN_DRIVE)  # bus "USB" -> no pass-through
+    datas = [data for _tile, data in page.method_group.tiles()]
+    assert nist.AUTO_PURGE not in datas
+
+
 def test_file_simulation_issues_certificate_and_keeps_file(window, sandbox):
     page = window.home_page
     target = sandbox / "evidence.bin"

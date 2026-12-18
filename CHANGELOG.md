@@ -8,6 +8,17 @@ Notable changes to ByteShift. Dates are UTC.
 
 ### Added
 
+- **Start-up intro video.** A full-screen intro (`ui/assets/intro.mp4`) plays
+  at launch on black with no window frame or cursor; a click or key skips it,
+  `--no-intro` turns it off, and an `intro.mp4` next to the executable replaces
+  it. The drive scan runs in the background meanwhile, so the video never
+  stutters, and the intro fades out over the main window. A missing or
+  unplayable video, or no Qt Multimedia, goes straight to the app.
+- **Portable Windows build.** `packaging/build_windows.py` builds a one-folder
+  executable (Python, Qt and the video codecs inside), runs its self-test,
+  checks the intro and FFmpeg plug-in are bundled, and zips it to share. It
+  never includes a signing key or certificates.
+
 - **Auto - strongest Purge** (Linux boot media). Reads the drive's bus and
   queried capabilities (NVMe SANICAP, ATA Sanitize feature set) and resolves the
   strongest NIST Purge the hardware supports, with a plain-language rationale and
@@ -15,6 +26,14 @@ Notable changes to ByteShift. Dates are UTC.
   a method that is only a Clear on the target media, and fails closed (no Success
   certificate) when nothing qualifies. Resolved in the engine from the same
   pre-flight read the run uses, so the simulation reports the real method.
+
+### Fixed (Windows app)
+
+- **No console windows.** The packaged app flashed a console window for every
+  PowerShell and mountvol call; helper commands now run with
+  `CREATE_NO_WINDOW` and no inherited stdin.
+- **Faster first window.** The drive listing that froze start-up for about
+  five seconds now runs in the background.
 
 ### Fixed (drive-level Purge, Linux)
 

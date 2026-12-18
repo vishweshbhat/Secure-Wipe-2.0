@@ -60,7 +60,9 @@ def run(argv, timeout=120):
     """Run a command, returning (ok, combined output)."""
     try:
         result = subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout, check=False
+            argv, capture_output=True, text=True, timeout=timeout, check=False,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError:
         return False, f"{argv[0]} is not installed on this system"

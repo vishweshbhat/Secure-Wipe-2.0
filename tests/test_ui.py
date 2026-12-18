@@ -241,3 +241,75 @@ def test_live_file_wipe_requires_confirmation(window, sandbox, monkeypatch):
     assert page.last_outcome.verified
     assert not target.exists()
     assert page.verdict.title.text() == "Sanitization verified"
+
+
+def test_startup_scan_is_used_once_then_rescans(app, sandbox, monkeypatch):
+    import home_page
+    import main
+
+    def must_not_scan():
+        raise AssertionError("the start-up scan should have been used")
+
+    monkeypatch.setattr(home_page, "list_devices", must_not_scan)
+    win = main.MainWindow(prefetched=([PEN_DRIVE], None))
+    try:
+        assert win.home_page.devices == [PEN_DRIVE]
+        monkeypatch.setattr(home_page, "list_devices", lambda: [SYSTEM_DISK])
+        win.home_page._refresh_devices()  # Rescan button: a fresh listing
+        assert win.home_page.devices == [SYSTEM_DISK]
+    finally:
+        win.close()
+
+
+def test_startup_scan_failure_is_reported_not_raised(app, sandbox, monkeypatch):
+    import main
+
+    win = main.MainWindow(prefetched=([], RuntimeError("Get-Disk failed")))
+    try:
+        assert win.home_page.devices == []
+    finally:
+        win.close()
+
+
+def test_intro_video_next_to_the_exe_wins(monkeypatch, tmp_path):
+    import intro
+
+    monkeypatch.setattr(intro, "BASE_DIR", str(tmp_path))
+    bundled = intro.intro_video_path()
+    assert bundled is not None and bundled.endswith(os.path.join("assets", "intro.mp4"))
+
+    (tmp_path / "intro.mp4").write_bytes(b"")  # empty: ignored
+    assert intro.intro_video_path() == bundled
+    (tmp_path / "intro.mp4").write_bytes(b"not really a video")
+    assert intro.intro_video_path() == str(tmp_path / "intro.mp4")
+
+
+def test_intro_finishes_exactly_once(app):
+    pytest.importorskip("PySide6.QtMultimedia")
+    import intro
+
+    screen = intro.IntroScreen(intro.intro_video_path())
+    ended = []
+    screen.finished.connect(lambda: ended.append(True))
+    screen._finish()  # end of video
+    screen._finish()  # a late click or the safety timer
+    assert ended == [True]
+    screen.deleteLater()
+
+
+def test_helper_commands_never_open_a_console(monkeypatch):
+    import subprocess
+
+    from src import device
+
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(device.subprocess, "run", fake_run)
+    device._run("Get-Disk")
+    assert seen["stdin"] is subprocess.DEVNULL
+    assert seen["creationflags"] == device.NO_WINDOW
+    assert device.NO_WINDOW == getattr(subprocess, "CREATE_NO_WINDOW", 0)

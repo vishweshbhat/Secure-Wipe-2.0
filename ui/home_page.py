@@ -92,8 +92,10 @@ def _blocked_reason(device):
 
 
 class HomePage(QWidget):
-    def __init__(self):
+    def __init__(self, prefetched=None):
         super().__init__()
+        # (devices, error) from a scan already run at start-up; used once.
+        self._prefetched = prefetched
         self.worker = None
         self.last_outcome = None
         self.last_pdf = None
@@ -262,7 +264,14 @@ class HomePage(QWidget):
                 item.widget().deleteLater()
 
         try:
-            self.devices = list_devices()
+            if self._prefetched is not None:
+                devices, error = self._prefetched
+                self._prefetched = None
+                if error is not None:
+                    raise error
+                self.devices = devices
+            else:
+                self.devices = list_devices()
         except Exception as exc:
             self.devices = []
             self.device_list.addWidget(Notice(f"Could not list drives: {exc}", "danger"))

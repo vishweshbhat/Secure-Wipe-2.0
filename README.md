@@ -77,6 +77,27 @@ Administrator terminal** (right-click Start, then Terminal (Admin)).
 On Linux use `source .venv/bin/activate` and `sudo .venv/bin/python ui/main.py`
 for drives. Full instructions: [Installation](docs/installation.md).
 
+ByteShift opens with a full-screen intro video (`ui/assets/intro.mp4`; click or
+press any key to skip, or start with `--no-intro`). An `intro.mp4` next to
+`ByteShift.exe`, or in the repository root, replaces it.
+
+### Portable Windows build
+
+To give ByteShift to another Windows PC without installing Python:
+
+```powershell
+pip install -r requirements-dev.txt
+python packaging/build_windows.py
+```
+
+This writes `dist\ByteShift-<version>-windows.zip`. On the other PC, unzip it
+somewhere writable (Desktop, Documents, a USB stick) and run `ByteShift.exe`.
+It asks for Administrator access once at launch, shows no console windows, and
+keeps its keys and certificates in `keys` and `reports` next to the exe. The
+zip never contains a key: create one in Settings on the new PC, or copy your
+`keys` folder over yourself. The build is not code-signed, so SmartScreen asks
+once: More info, then Run anyway.
+
 ---
 
 ## How to use it

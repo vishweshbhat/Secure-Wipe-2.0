@@ -1,9 +1,11 @@
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from src.nist import STANDARD, TOOL_IDENTIFIER
 
+import intro
 import theme
 from home_page import HomePage
 from navigation import Sidebar
@@ -23,7 +26,7 @@ from verify_page import VerifyPage
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, prefetched=None):
         super().__init__()
         self.setWindowTitle(f"{TOOL_IDENTIFIER} - Media Sanitization ({STANDARD})")
         self.setWindowIcon(theme.icon("shield-check", theme.ACCENT, 32))
@@ -42,7 +45,7 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
-        self.home_page = HomePage()
+        self.home_page = HomePage(prefetched=prefetched)
         self.verify_page = VerifyPage()
         self.settings_page = SettingsPage()
         for page in (self.home_page, self.verify_page, self.settings_page):
@@ -109,6 +112,31 @@ def _selftest():
     return 0 if ok else 1
 
 
+class DeviceScan(threading.Thread):
+    """List drives in the background while the intro plays.
+
+    Listing runs PowerShell or lsblk and takes a second or two; done on the GUI
+    thread it would freeze the intro video. The result is handed to HomePage,
+    which uses it for its first listing instead of scanning again.
+    """
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.devices, self.error = [], None
+
+    def run(self):
+        from src.device import list_devices
+
+        try:
+            self.devices = list_devices()
+        except Exception as exc:  # shown in the drive list, as a normal scan would
+            self.error = exc
+
+    def result(self):
+        self.join()
+        return self.devices, self.error
+
+
 def main():
     if "--selftest" in sys.argv:
         return _selftest()
@@ -116,8 +144,34 @@ def main():
     app.setApplicationName("ByteShift")
     app.setOrganizationName("ByteShift")
     theme.apply(app)
-    window = MainWindow()
-    window.show()
+
+    scan = DeviceScan()
+    scan.start()
+    opened = {}
+
+    def open_main():
+        window = MainWindow(prefetched=scan.result())
+        window.show()
+        opened["window"] = window
+        return window
+
+    video = None if "--no-intro" in sys.argv else intro.intro_video_path()
+    if video is None or not intro.multimedia_available():
+        open_main()
+        return app.exec()
+
+    screen = intro.IntroScreen(video)
+
+    def intro_finished():
+        if scan.is_alive():  # video shorter than the scan: hold the last frame
+            QTimer.singleShot(40, intro_finished)
+            return
+        window = open_main()
+        screen.fade_out()
+        QTimer.singleShot(intro.FADE_MS + 50, window.activateWindow)
+
+    screen.finished.connect(intro_finished)
+    screen.start()
     return app.exec()
 
 

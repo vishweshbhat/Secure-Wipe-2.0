@@ -16,6 +16,11 @@ from src.nist import MediaType
 
 SYSTEM = platform.system()
 
+# Run helper commands (PowerShell, mountvol) without a console window. The
+# packaged app has no console of its own, so Windows would otherwise flash a
+# new one for every call. 0 on other platforms, where the flag does not exist.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 class SafetyError(RuntimeError):
     """Raised when a requested target fails a safety guard."""
@@ -95,7 +100,8 @@ def _run(command, shell_exe=None):
     else:
         argv = [executable, "-c", command]
     result = subprocess.run(
-        argv, capture_output=True, text=True, timeout=60
+        argv, capture_output=True, text=True, timeout=60,
+        stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "device query failed")
@@ -430,7 +436,10 @@ def dismount_volumes(device):
             argv = ["mountvol", point.rstrip("\\") + "\\", "/p"]
         else:
             argv = ["umount", point]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(
+            argv, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+        )
         if result.returncode == 0:
             dismounted.append(point)
         else:
